@@ -48,7 +48,7 @@ print('DJANGO_SETTINGS_MODULE=vocab_project.server_settings')
 print(f'DJANGO_SECRET_KEY={secrets.token_urlsafe(64)}')
 print(f'WORD_VAULT_KEY={Fernet.generate_key().decode("ascii")}')
 print(f'WORD_HOST={sys.argv[1]}')
-print(f'WORD_OWNER={sys.argv[2]}')
+print(f'WORD_OWNER_USERNAME={sys.argv[2]}')
 print('WORD_DATA_DIR=/var/lib/lexizx')
 print('WORD_STATIC_ROOT=/var/lib/lexizx-static')
 PY
@@ -87,11 +87,13 @@ print(int(get_user_model().objects.filter(username=settings.OWNER_USERNAME).exis
 if [[ $has_owner == 0 ]]; then
     "${manage[@]}" createsuperuser --username "$owner" --email ''
 fi
-"${manage[@]}" prepare_learning
+"${manage[@]}" prepare_learning --update-vocabulary
 
 install -m 0644 deploy/baota/lexizx.service /etc/systemd/system/lexizx.service
+install -m 0644 deploy/baota/lexizx-activity-prune.service deploy/baota/lexizx-activity-prune.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable lexizx
+systemctl enable --now lexizx-activity-prune.timer
 systemctl restart lexizx
 
 curl --fail --silent --show-error --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 \

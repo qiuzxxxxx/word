@@ -169,6 +169,19 @@ class StudyProgress(models.Model):
         return f'{self.word.word} - {self.status} (L{self.mastery_level})'
 
 
+class WordSenseAttempt(models.Model):
+    word = models.ForeignKey(Word, on_delete=models.CASCADE, related_name='sense_attempts')
+    sense_key = models.CharField(max_length=32)
+    round_id = models.UUIDField()
+    position = models.PositiveSmallIntegerField()
+    correct = models.BooleanField()
+    answered_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['round_id', 'position'], name='word_sense_round_position')]
+        indexes = [models.Index(fields=['word', 'sense_key'], name='word_sense_lookup')]
+
+
 class StudyPlan(models.Model):
     name = models.CharField(max_length=100, verbose_name='计划名称')
     daily_new_words = models.IntegerField(default=30, verbose_name='每日新词数')
@@ -328,6 +341,28 @@ class PickRecordWord(models.Model):
         return f'{self.record_id} - {self.word.word}'
 
 
+class DailyArticle(models.Model):
+    """今日文章：用当天所学词生成的考研难度短文，按天保存，重新生成即覆盖。"""
+    date = models.DateField(verbose_name='日期', unique=True)
+    title = models.CharField(max_length=200, verbose_name='标题')
+    passage = models.TextField(verbose_name='正文')
+    translation = models.TextField(verbose_name='中文翻译', blank=True, default='')
+    words = models.ManyToManyField(Word, related_name='daily_articles', verbose_name='嵌入单词')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='生成时间')
+
+    class Meta:
+        ordering = ['-date']
+        verbose_name = '今日文章'
+        verbose_name_plural = '今日文章'
+
+    def __str__(self):
+        return f'{self.date} - {self.title}'
+
+    def word_list(self):
+        """文章嵌入的单词（按词书顺序），供页面高亮与释义展示。"""
+        return list(self.words.select_related('unit').order_by('unit__number', 'list_number'))
+
+
 class StudySession(models.Model):
     MODE_CHOICES = [
         ('sequential', '顺序背诵'),
@@ -394,6 +429,7 @@ class StudyRecord(models.Model):
         default='learn', verbose_name='来源', db_index=True)
     mode = models.CharField(max_length=30, blank=True, default='',
         verbose_name='模式')  # sequential/random/gates/spelling/meaning 等
+    is_imported = models.BooleanField(default=False)
     mistake_type = models.CharField(
         max_length=30, choices=MISTAKE_CHOICES, blank=True, default='',
         db_index=True, verbose_name='错误类型',
@@ -447,6 +483,7 @@ class UserSettings(models.Model):
     batch_size = models.IntegerField(default=10, verbose_name='每批背诵数量')
     gate_answer_show = models.BooleanField(default=True, verbose_name='高效模式答错后显示答案')
     use_ai_meaning_check = models.BooleanField(default=True, verbose_name='释义默写使用 AI 判定')
+    worn_achievement_key = models.CharField(max_length=50, blank=True, default='')
     assistant_model = models.ForeignKey('AIModel', null=True, blank=True,
         on_delete=models.SET_NULL, related_name='+', verbose_name='小助手模型')
     recognize_model = models.ForeignKey('AIModel', null=True, blank=True,
@@ -551,6 +588,8 @@ class ChatMessage(models.Model):
 
 class AIModel(models.Model):
     shared_model_id = models.PositiveBigIntegerField(null=True, blank=True, unique=True, editable=False)
+    grant_id = models.PositiveBigIntegerField(null=True, blank=True, unique=True, editable=False)
+    desktop_remote_ref = models.CharField(max_length=32, null=True, unique=True, editable=False)
     """AI 模型配置：集中存储在数据库，由设置页统一管理"""
     provider = models.CharField(max_length=50, default='openai', verbose_name='服务商')
     model_id = models.CharField(max_length=100, verbose_name='模型 ID')
@@ -1334,6 +1373,7 @@ class AICallLog(models.Model):
         ('pos_grade', '词性开放题判定'),
         ('word_family_candidate', '词族候选生成'),
         ('pos_expand', '词性扩展'),
+        ('daily_article', '今日文章生成'),
     ]
     user = models.ForeignKey('auth.User', null=True, blank=True,
         on_delete=models.SET_NULL, verbose_name='用户')
@@ -1424,6 +1464,7 @@ class UserAchievement(models.Model):
     achievement = models.ForeignKey(Achievement, on_delete=models.CASCADE,
         related_name='user_achievements', verbose_name='成就')
     unlocked_at = models.DateTimeField(auto_now_add=True, verbose_name='解锁时间')
+    celebrated_at = models.DateTimeField(null=True, blank=True)
     
     class Meta:
         unique_together = ('user', 'achievement')

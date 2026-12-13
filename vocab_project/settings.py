@@ -8,13 +8,14 @@ import sys
 from pathlib import Path
 
 # 应用版本号（检查更新、关于页展示统一引用此处）
-APP_VERSION = '1.0.0'
+APP_VERSION = '1.1.9'
+APP_RELEASE_DATE = '2026-12-08'
 
 # 本版更新说明（关于页「版本」卡片下方展示；发布 Release 时同步写入说明）
-APP_VERSION_NOTE = '版本号重置为 v1.0.0；新增明代官阶背诵等级；项目名称更名为「驻留集」（背单词像驻留集一样常驻内存，每天坚持背诵）'
+APP_VERSION_NOTE = '安装向导会提前检查安装目录的写入权限。'
 
 # 软件使用、隐私、知识产权及二次创作声明版本（用发布日期标识）：首次使用需同意，声明修订后老用户需重新确认
-PRIVACY_VERSION = '2026-11-22'
+PRIVACY_VERSION = '2026-11-28'
 
 # ===== 运行模式检测 =====
 # PyInstaller 打包后：sys.frozen=True，sys._MEIPASS 指向解压的只读资源目录
@@ -88,6 +89,12 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+_auth_idx = MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware')
+MIDDLEWARE = [
+    *MIDDLEWARE[:_auth_idx + 1],
+    'words.desktop_cloud.DesktopCloudMiddleware',
+    *MIDDLEWARE[_auth_idx + 1:],
+]
 ROOT_URLCONF = 'vocab_project.urls'
 
 TEMPLATES = [
@@ -113,8 +120,13 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': DATA_DIR / 'db.sqlite3',
-    }
+    },
+    'cloud': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': DATA_DIR / 'db.sqlite3',
+    },
 }
+DATABASE_ROUTERS = ['words.desktop_cloud.DesktopLearningRouter']
 
 AUTH_PASSWORD_VALIDATORS = []
 

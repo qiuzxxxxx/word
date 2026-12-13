@@ -17,6 +17,11 @@
   .unit-item:hover { border-color: var(--c-border); background: var(--c-surface-2); }
   .unit-actions { opacity: 0; transition: opacity .15s; }
   .unit-item:hover .unit-actions, .unit-item:focus-within .unit-actions { opacity: 1; }
+  .vocab-source-note {
+    margin: 0 0 12px; color: var(--c-text-2); font-size: var(--fs-sm); line-height: 1.65;
+  }
+  .vocab-source-note a { color: var(--c-green); font-weight: 600; text-decoration: none; }
+  .vocab-source-note a:hover { text-decoration: underline; }
   .vocab-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
   .vocab-search { flex: 1 1 340px; position: relative; }
   .vocab-search .ph { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--c-text-3); }
@@ -77,6 +82,8 @@
 
 {% block content %}
 {% csrf_token %}
+
+<p class="vocab-source-note">内置词汇来源于较为流行的考研单词书。若有其他需求，请自行利用{% if server_mode %}本站{% else %}本软件{% endif %}<a href="{% url 'words:ai_import' %}">导入所需词汇</a>。</p>
 
 <div class="vocab-workspace">
   <!-- Left sidebar: units -->

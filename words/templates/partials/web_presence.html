@@ -1,0 +1,5 @@
+{% load static %}
+{% if request.login_account and not can_manage_site %}
+  <span hidden data-web-presence="{% url 'refresh_presence' %}" data-csrf="{{ csrf_token }}"></span>
+  <script defer src="{% static 'js/presence.js' %}?v=1"></script>
+{% endif %}

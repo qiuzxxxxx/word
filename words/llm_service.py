@@ -199,7 +199,10 @@ class LLMService:
         start_time = time.time()
 
         # 解析模型配置
-        cfg = self._resolve_model({'model': model_pk})
+        try:
+            cfg = self._resolve_model({'model_id': model_pk})
+        except ValueError as error:
+            raise LLMCallError('config', str(error)) from error
         if not cfg:
             raise LLMCallError('config', 'AI 模型配置无效或不存在')
 
@@ -353,8 +356,10 @@ def chat(action: str, model_pk: int, prompt: str, **kwargs) -> dict:
 def get_model_choices() -> list:
     """获取可用 AI 模型列表（用于下拉选择）"""
     from words.models import AIModel
+    from words.views import _visible_ai_models
+
     return list(
-        AIModel.objects.filter(enabled=True)
+        _visible_ai_models(AIModel.objects.filter(enabled=True))
         .values('id', 'model_id', 'display_name', 'provider')
         .order_by('display_name')
     )
@@ -363,5 +368,5 @@ def get_model_choices() -> list:
 def get_default_model_pk() -> int | None:
     """获取默认模型 PK（第一个启用的模型）"""
     from words.models import AIModel
-    m = AIModel.objects.filter(enabled=True).first()
+    m = AIModel.objects.filter(enabled=True, desktop_remote_ref=None).first()
     return m.id if m else None

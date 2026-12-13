@@ -23,6 +23,9 @@
     </fieldset>
     {% include 'partials/account_field.html' with field=form.body %}
     {% include 'partials/account_field.html' with field=form.contact %}
+    {% if not from_email %}
+    {% include 'partials/account_field.html' with field=form.is_public %}
+    {% endif %}
     <div class="account-actions"><button class="btn btn-primary" type="submit">提交留言</button></div>
   </form>
 </section>

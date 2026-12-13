@@ -1,0 +1,822 @@
+<!-- ===== 用户信息与专属激励 Token 弹窗 ===== -->
+<div id="userTokenModal" class="modal-overlay hidden" onclick="if (event.target === this) closeUserTokenModal()">
+  <div class="modal" style="max-width: 660px; max-height: 90vh; overflow-y: auto; padding: 1.5rem;" role="dialog" aria-modal="true" aria-labelledby="utModalTitle">
+    {% csrf_token %}
+    <input type="hidden" id="utCurrentUserId" value="">
+    <input type="hidden" id="utEditGrantId" value="">
+
+    <!-- 弹窗顶部 -->
+    <div class="flex justify-between items-center" style="margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--c-border);">
+      <h3 id="utModalTitle" style="margin: 0; font-size: 1.15rem; font-weight: 600; display: flex; align-items: center; gap: 0.5rem;">
+        <i class="ph ph-key" style="color: var(--c-primary);"></i>
+        <span>用户信息与专属激励 Token</span>
+      </h3>
+      <button class="btn btn-ghost" type="button" onclick="closeUserTokenModal()" title="关闭" aria-label="关闭">
+        <i class="ph ph-x"></i>
+      </button>
+    </div>
+
+    <!-- 加载中指示器 -->
+    <div id="utLoading" style="text-align: center; padding: 2rem 0; color: var(--c-text-3);">
+      <i class="ph ph-spinner ph-spin" style="font-size: 1.75rem;"></i>
+      <p style="margin-top: 0.5rem; font-size: 0.9rem;">正在加载用户信息...</p>
+    </div>
+
+    <!-- 主体内容 -->
+    <div id="utContent" class="hidden">
+      <!-- 0. 申请待审核提示框 -->
+      <div id="utPendingAppAlert" class="hidden" style="margin-bottom: 1.25rem; padding: 0.85rem 1rem; border-radius: 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4);">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap;">
+          <div>
+            <div style="color: #b45309; font-weight: 600; font-size: 0.92rem; display: flex; align-items: center; gap: 0.4rem;">
+              <i class="ph ph-hand-waving"></i> 该用户已提交专属激励计划申请
+            </div>
+            <div id="utAppReason" style="font-size: 0.85rem; color: var(--c-text-2); margin-top: 0.35rem; line-height: 1.4;"></div>
+            <div id="utAppTime" style="font-size: 0.78rem; color: var(--c-text-3); margin-top: 0.25rem;"></div>
+          </div>
+          <div style="display: flex; gap: 0.5rem; flex-shrink: 0; align-items: center;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="focusGrantFormForApproval()"><i class="ph ph-check"></i> 审核并配置Token</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="rejectUserApplication()" style="color: var(--c-red);"><i class="ph ph-x"></i> 驳回申请</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 1. 用户基本信息 -->
+      <section style="background: var(--c-bg); border-radius: 8px; padding: 1rem; margin-bottom: 1.25rem; border: 1px solid var(--c-border);">
+        <div class="flex justify-between items-center" style="margin-bottom: 0.75rem;">
+          <div style="display: flex; align-items: center; gap: 0.5rem;">
+            <strong id="utUsername" style="font-size: 1.1rem; color: var(--c-text-1);"></strong>
+            <span id="utStatusPill" class="portal-pill"></span>
+          </div>
+          <a id="utDetailsLink" href="#" class="text-sm" style="color: var(--c-primary); display: flex; align-items: center; gap: 0.25rem;">
+            查看完整详情页 <i class="ph ph-arrow-right"></i>
+          </a>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; font-size: 0.875rem;">
+          <div><span style="color: var(--c-text-3);">绑定邮箱：</span><span id="utEmail" style="color: var(--c-text-2);"></span></div>
+          <div><span style="color: var(--c-text-3);">注册时间：</span><span id="utDateJoined" style="color: var(--c-text-2);"></span></div>
+          <div><span style="color: var(--c-text-3);">最近登录：</span><span id="utLastLogin" style="color: var(--c-text-2);"></span></div>
+        </div>
+
+        <div id="utStatsRow" style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px dashed var(--c-border); display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; text-align: center;">
+          <div style="background: var(--c-surface); padding: 0.5rem; border-radius: 6px;">
+            <div style="font-size: 0.75rem; color: var(--c-text-3);">近7天练词</div>
+            <div id="utStatPracticed" style="font-weight: 600; font-size: 1.05rem; color: var(--c-primary); margin-top: 2px;">0</div>
+          </div>
+          <div style="background: var(--c-surface); padding: 0.5rem; border-radius: 6px;">
+            <div style="font-size: 0.75rem; color: var(--c-text-3);">近7天新词</div>
+            <div id="utStatNewWords" style="font-weight: 600; font-size: 1.05rem; color: var(--c-primary); margin-top: 2px;">0</div>
+          </div>
+          <div style="background: var(--c-surface); padding: 0.5rem; border-radius: 6px;">
+            <div style="font-size: 0.75rem; color: var(--c-text-3);">学习时长</div>
+            <div id="utStatDuration" style="font-weight: 600; font-size: 1.05rem; color: var(--c-primary); margin-top: 2px;">0m</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 已分配的专属 Token 列表 -->
+      <section style="margin-bottom: 1.25rem;">
+        <div class="flex justify-between items-center" style="margin-bottom: 0.5rem;">
+          <h4 style="margin: 0; font-size: 0.95rem; font-weight: 600; color: var(--c-text-1); display: flex; align-items: center; gap: 0.35rem;">
+            <i class="ph ph-sparkle" style="color: var(--c-primary);"></i> 已分配的激励 Token
+          </h4>
+          <div style="display: flex; align-items: center; gap: 0.6rem;">
+            <span id="utGrantCount" class="text-xs" style="color: var(--c-text-3);"></span>
+            <button id="utRevokeAllBtn" type="button" class="btn btn-ghost btn-sm hidden" onclick="revokeAllGrantsForUser()" style="color: var(--c-red); font-size: 0.8rem;" title="取消并收回该用户的所有专属 Token">
+              <i class="ph ph-x-circle"></i> 取消该用户全部专属Token
+            </button>
+          </div>
+        </div>
+        <div id="utGrantsList" style="display: flex; flex-direction: column; gap: 0.5rem;"></div>
+      </section>
+
+      <!-- 3. 配置 / 分配表单 -->
+      <section style="background: var(--c-bg); border-radius: 8px; padding: 1.1rem; border: 1px solid var(--c-border);">
+        <div class="flex justify-between items-center" style="margin-bottom: 0.75rem;">
+          <h4 id="utFormHeading" style="margin: 0; font-size: 0.95rem; font-weight: 600; color: var(--c-text-1);">
+            <i class="ph ph-plus-circle"></i> 为该用户设置专属 Token
+          </h4>
+          <button id="utCancelEditBtn" type="button" class="btn btn-ghost btn-sm hidden" onclick="resetUTForm()" style="font-size: 0.8rem;">
+            取消编辑
+          </button>
+        </div>
+
+        <!-- 来源模式切换 -->
+        <div class="form-group" style="margin-bottom: 0.75rem;">
+          <label class="form-label" style="font-size: 0.85rem; margin-bottom: 0.35rem;">Token 来源方式</label>
+          <div style="display: flex; gap: 1rem; align-items: center; font-size: 0.9rem;">
+            <label style="display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer;">
+              <input type="radio" name="utMode" value="preset" checked onchange="onUTModeChange()">
+              <span>在我的 API 列表为其选取添加</span>
+            </label>
+            <label style="display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer;">
+              <input type="radio" name="utMode" value="custom" onchange="onUTModeChange()">
+              <span>填写我的 API Key</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- 模式 A：从 API 列表选择 -->
+        <div id="utPresetGroup">
+          <div class="form-group" style="margin-bottom: 0.75rem;">
+            <label class="form-label" for="utSharedModelSelect" style="font-size: 0.85rem; margin-bottom: 0.25rem;">选择公共/管理员 API</label>
+            <select id="utSharedModelSelect" class="form-input" style="font-size: 0.875rem;" onchange="onUTSharedModelChange()"></select>
+          </div>
+          <div class="form-group" style="margin-bottom: 0.75rem;">
+            <label class="form-label" for="utPresetKeyOverride" style="font-size: 0.85rem; margin-bottom: 0.25rem;">
+              API 密钥覆盖 <span style="font-weight: normal; color: var(--c-text-3);">（留空则默认使用所选 API 的已配置密钥）</span>
+            </label>
+            <div style="position: relative;">
+              <input type="password" id="utPresetKeyOverride" class="form-input" placeholder="留空使用原 API 密钥，或输入特定密钥" autocomplete="off" style="font-size: 0.875rem; padding-right: 2.2rem;">
+              <button type="button" class="btn btn-ghost btn-sm" onclick="toggleUTKeyVisible('utPresetKeyOverride')" style="position: absolute; right: 4px; top: 50%; transform: translateY(-50%); padding: 4px 6px;" title="显示/隐藏密钥">
+                <i class="ph ph-eye"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 模式 B：手动填写 API Key -->
+        <div id="utCustomGroup" class="hidden">
+          <div class="form-group" style="margin-bottom: 0.75rem;">
+            <label class="form-label" for="utCustomApiKey" style="font-size: 0.85rem; margin-bottom: 0.25rem;">
+              API 密钥 (API Key) <span style="color: var(--c-red);">*</span>
+            </label>
+            <div style="position: relative;">
+              <input type="password" id="utCustomApiKey" class="form-input" placeholder="sk-..." autocomplete="off" style="font-size: 0.875rem; padding-right: 2.2rem;">
+              <button type="button" class="btn btn-ghost btn-sm" onclick="toggleUTKeyVisible('utCustomApiKey')" style="position: absolute; right: 4px; top: 50%; transform: translateY(-50%); padding: 4px 6px;" title="显示/隐藏密钥">
+                <i class="ph ph-eye"></i>
+              </button>
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+              <label class="form-label" for="utCustomModelId" style="font-size: 0.85rem; margin-bottom: 0.25rem;">模型 ID <span style="color: var(--c-red);">*</span></label>
+              <input type="text" id="utCustomModelId" class="form-input" placeholder="例如 deepseek-chat, gpt-4o" style="font-size: 0.875rem;">
+            </div>
+            <div>
+              <label class="form-label" for="utCustomName" style="font-size: 0.85rem; margin-bottom: 0.25rem;">显示名称</label>
+              <input type="text" id="utCustomName" class="form-input" placeholder="例如 专属 · DeepSeek" style="font-size: 0.875rem;">
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom: 0.75rem;">
+            <label class="form-label" for="utCustomEndpoint" style="font-size: 0.85rem; margin-bottom: 0.25rem;">接口完整请求地址 (HTTPS) <span style="color: var(--c-red);">*</span></label>
+            <input type="url" id="utCustomEndpoint" class="form-input" placeholder="https://api.deepseek.com/chat/completions" style="font-size: 0.875rem;">
+          </div>
+        </div>
+
+        <!-- 每日请求限制 -->
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 0.75rem; align-items: center;">
+          <div>
+            <label class="form-label" for="utDailyLimit" style="font-size: 0.85rem; margin-bottom: 0.25rem;">
+              每天可以请求多少次 (每日上限) <span style="color: var(--c-red);">*</span>
+            </label>
+            <input type="number" id="utDailyLimit" class="form-input" min="1" max="100000" value="50" style="font-size: 0.875rem;">
+          </div>
+          <div style="padding-top: 1.25rem;">
+            <label style="display: inline-flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.875rem;">
+              <input type="checkbox" id="utEnabled" checked>
+              <span>立即对该用户启用此 Token</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- 管理员审核回复 / 寄语说明 -->
+        <div class="form-group" style="margin-bottom: 0.75rem;">
+          <label class="form-label" for="utAdminReply" style="font-size: 0.85rem; margin-bottom: 0.25rem;">
+            审核回复 / 寄语说明 <span style="font-weight: normal; color: var(--c-text-3);">（可选，将作为官方通知发送至用户仪表盘消息中心）</span>
+          </label>
+          <input type="text" id="utAdminReply" class="form-input" placeholder="例如：已为你开通 DeepSeek 专属模型每日 100 次，冲刺六级加油！" maxlength="500" style="font-size: 0.875rem;">
+        </div>
+
+        <!-- ⚠️ 核心警示与违规永久封禁规则说明 -->
+        <div style="margin: 1rem 0; padding: 0.85rem 1rem; border-radius: 8px; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.35);">
+          <div style="display: flex; align-items: center; gap: 0.4rem; color: #dc2626; font-weight: 600; font-size: 0.88rem; margin-bottom: 0.35rem;">
+            <i class="ph ph-warning-octagon" style="font-size: 1.15rem;"></i>
+            <span>防窃取规则与安全声明</span>
+          </div>
+          <p style="margin: 0; font-size: 0.82rem; color: #991b1b; line-height: 1.5;">
+            <strong>如发现用技术手段获取apikey将其用于其他将永久封禁用户。</strong>
+            <span style="opacity: 0.9;">本系统对 API Key 进行服务端双向高强度加密隔离，所有调用均由服务端代理鉴权转发，前端与客户端绝不返回或暴露明文密钥。</span>
+          </p>
+        </div>
+
+        <!-- 测试连接反馈提示 -->
+        <div id="utTestStatus" class="hidden" style="margin-bottom: 0.75rem; padding: 0.6rem 0.85rem; border-radius: 6px; font-size: 0.85rem;"></div>
+
+        <!-- 底部提交操作区 -->
+        <div class="flex justify-between items-center" style="margin-top: 1rem;">
+          <button type="button" class="btn btn-secondary btn-sm" id="utTestBtn" onclick="testUTConnection()">
+            <i class="ph ph-plugs-connected"></i> 测试连接
+          </button>
+          <div style="display: flex; gap: 0.5rem;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="closeUserTokenModal()">取消</button>
+            <button type="button" class="btn btn-primary btn-sm" id="utSaveBtn" onclick="submitUTForm()">
+              <i class="ph ph-check"></i> 保存并生效
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script>
+var utData = null;
+
+function getCsrfToken() {
+  var input = document.querySelector('[name=csrfmiddlewaretoken]');
+  if (input) return input.value;
+  var match = document.cookie.match(/csrftoken=([^;]+)/);
+  return match ? match[1] : '';
+}
+
+function openUserTokenModal(userId) {
+  var modal = document.getElementById('userTokenModal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  document.getElementById('utCurrentUserId').value = userId;
+  document.getElementById('utLoading').classList.remove('hidden');
+  document.getElementById('utContent').classList.add('hidden');
+  resetUTForm();
+
+  fetch('/control/users/' + userId + '/token/', {
+    headers: { 'Accept': 'application/json' }
+  })
+  .then(function(res) {
+    if (!res.ok) throw new Error('加载失败 (HTTP ' + res.status + ')');
+    return res.json();
+  })
+  .then(function(data) {
+    utData = data;
+    renderUTModal(data);
+  })
+  .catch(function(err) {
+    document.getElementById('utLoading').innerHTML = '<div style="color: var(--c-red);"><i class="ph ph-warning"></i> 加载用户信息失败：' + (err.message || '网络错误') + '</div>';
+  });
+}
+
+function closeUserTokenModal() {
+  var modal = document.getElementById('userTokenModal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function renderUTModal(data) {
+  document.getElementById('utLoading').classList.add('hidden');
+  document.getElementById('utContent').classList.remove('hidden');
+
+  var u = data.user;
+  document.getElementById('utUsername').textContent = u.username;
+  var statusPill = document.getElementById('utStatusPill');
+  if (u.is_active) {
+    statusPill.className = 'portal-pill portal-pill--good';
+    statusPill.textContent = '正常';
+  } else {
+    statusPill.className = 'portal-pill portal-pill--warn';
+    statusPill.textContent = '已封禁' + (u.ban_reason ? '（' + u.ban_reason + '）' : '');
+    statusPill.title = '封禁原因：' + (u.ban_reason || '违反系统使用规范或账号异常');
+  }
+  document.getElementById('utDetailsLink').href = '/control/users/' + u.id + '/details/';
+  document.getElementById('utEmail').textContent = u.email || '未绑定';
+  document.getElementById('utDateJoined').textContent = u.date_joined || '未知';
+  document.getElementById('utLastLogin').textContent = u.last_login || '暂无记录';
+
+  if (u.stats) {
+    document.getElementById('utStatsRow').classList.remove('hidden');
+    document.getElementById('utStatPracticed').textContent = u.stats.practiced || 0;
+    document.getElementById('utStatNewWords').textContent = u.stats.new_words || 0;
+    document.getElementById('utStatDuration').textContent = u.stats.duration || '0m';
+  } else {
+    document.getElementById('utStatsRow').classList.add('hidden');
+  }
+
+  // 渲染申请提示框
+  var appAlert = document.getElementById('utPendingAppAlert');
+  if (data.pending_application) {
+    appAlert.classList.remove('hidden');
+    document.getElementById('utAppReason').textContent = '申请说明：' + (data.pending_application.reason || '（用户未填写附加理由）');
+    document.getElementById('utAppTime').textContent = '申请时间：' + data.pending_application.created_at;
+    if (data.pending_application.admin_reply) {
+      document.getElementById('utAdminReply').value = data.pending_application.admin_reply;
+    }
+  } else if (data.latest_application) {
+    appAlert.classList.add('hidden');
+    if (data.latest_application.admin_reply) {
+      document.getElementById('utAdminReply').value = data.latest_application.admin_reply;
+    }
+  } else {
+    appAlert.classList.add('hidden');
+  }
+
+  // 渲染我的全部 API 模型列表（专属激励 API + 公共 API + 个人模型）
+  var select = document.getElementById('utSharedModelSelect');
+  select.innerHTML = '';
+  var hasAny = false;
+
+  if (data.incentive_models && data.incentive_models.length > 0) {
+    var grp = document.createElement('optgroup');
+    grp.label = '专属激励 API 池';
+    data.incentive_models.forEach(function(m) {
+      var opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.name + ' (' + m.model_id + ')' + (m.enabled ? '' : ' [已停用]');
+      opt.dataset.modelId = m.model_id;
+      opt.dataset.endpoint = m.endpoint;
+      opt.dataset.name = m.name;
+      opt.dataset.defaultLimit = m.default_daily_limit || 50;
+      grp.appendChild(opt);
+    });
+    select.appendChild(grp);
+    hasAny = true;
+  }
+
+  if (data.shared_models && data.shared_models.length > 0) {
+    var grp = document.createElement('optgroup');
+    grp.label = '公共 AI 模型';
+    data.shared_models.forEach(function(m) {
+      var opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.name + ' (' + m.model_id + ')' + (m.enabled ? '' : ' [已停用]');
+      opt.dataset.modelId = m.model_id;
+      opt.dataset.endpoint = m.endpoint;
+      opt.dataset.name = m.name;
+      opt.dataset.defaultLimit = m.default_daily_limit || 50;
+      grp.appendChild(opt);
+    });
+    select.appendChild(grp);
+    hasAny = true;
+  }
+
+  if (data.my_models && data.my_models.length > 0) {
+    var grp = document.createElement('optgroup');
+    grp.label = '管理员个人配置模型';
+    data.my_models.forEach(function(m) {
+      var opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.name + ' (' + m.model_id + ')' + (m.enabled ? '' : ' [已停用]');
+      opt.dataset.modelId = m.model_id;
+      opt.dataset.endpoint = m.endpoint;
+      opt.dataset.name = m.name;
+      opt.dataset.defaultLimit = m.default_daily_limit || 50;
+      grp.appendChild(opt);
+    });
+    select.appendChild(grp);
+    hasAny = true;
+  }
+
+  if (!hasAny) {
+    var opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '暂无可用 API 模型（请先在专属激励 API 池添加或手动填写 API Key）';
+    select.appendChild(opt);
+  }
+
+  renderUTGrantsList(data.grants || []);
+}
+
+function renderUTGrantsList(grants) {
+  var container = document.getElementById('utGrantsList');
+  container.innerHTML = '';
+  document.getElementById('utGrantCount').textContent = grants.length > 0 ? ('已配置 ' + grants.length + ' 个专属 Token') : '';
+  var revokeAllBtn = document.getElementById('utRevokeAllBtn');
+  if (revokeAllBtn) {
+    if (grants.length > 0) {
+      revokeAllBtn.classList.remove('hidden');
+    } else {
+      revokeAllBtn.classList.add('hidden');
+    }
+  }
+
+  if (grants.length === 0) {
+    container.innerHTML = '<div style="font-size: 0.85rem; color: var(--c-text-3); background: var(--c-bg); padding: 0.75rem 1rem; border-radius: 6px; border: 1px dashed var(--c-border);">' +
+      '<i class="ph ph-info"></i> 该用户暂未配置专属激励 Token。请在下方为其添加。</div>';
+    return;
+  }
+
+  grants.forEach(function(g) {
+    var rowWrap = document.createElement('div');
+    rowWrap.style.cssText = 'background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 6px; padding: 0.75rem 1rem;';
+
+    var card = document.createElement('div');
+    card.style.cssText = 'display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;';
+    
+    var infoCol = document.createElement('div');
+    infoCol.style.cssText = 'flex: 1; min-width: 0;';
+
+    var titleLine = document.createElement('div');
+    titleLine.style.cssText = 'display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem;';
+    titleLine.innerHTML = '<strong>' + escapeHtml(g.name) + '</strong>' +
+      '<span class="text-xs" style="color: var(--c-text-3); font-family: monospace;">' + escapeHtml(g.model_id) + '</span>' +
+      (g.enabled ? '<span class="portal-pill portal-pill--good" style="font-size: 0.7rem; padding: 1px 6px;">启用中</span>' : '<span class="portal-pill" style="font-size: 0.7rem; padding: 1px 6px;">已停用</span>');
+    infoCol.appendChild(titleLine);
+
+    var metaLine = document.createElement('div');
+    metaLine.style.cssText = 'font-size: 0.8rem; color: var(--c-text-3); display: flex; flex-wrap: wrap; gap: 0.75rem;';
+    var quotaColor = g.today_count >= g.daily_limit ? 'color: var(--c-red);' : 'color: var(--c-primary);';
+    var sourceName = g.incentive_model_name ? ('专属激励 · ' + escapeHtml(g.incentive_model_name)) : (g.shared_model_name ? ('公共模型 · ' + escapeHtml(g.shared_model_name)) : '自定义配置');
+    metaLine.innerHTML = '<span>每日上限：<strong>' + g.daily_limit + '</strong> 次/天</span>' +
+      '<span>今日已用：<strong style="' + quotaColor + '">' + g.today_count + '</strong> / ' + g.daily_limit + ' 次</span>' +
+      '<span>来源：' + sourceName + '</span>';
+    infoCol.appendChild(metaLine);
+
+    card.appendChild(infoCol);
+
+    var actCol = document.createElement('div');
+    actCol.style.cssText = 'display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap;';
+    actCol.innerHTML = '<button type="button" class="btn btn-secondary btn-sm" id="utGrantTestBtn' + g.id + '" onclick="testSingleGrant(' + g.id + ')" title="测试该 Token 连接"><i class="ph ph-plugs-connected"></i> 测试</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" onclick="editUTGrant(' + g.id + ')" title="编辑配额或参数"><i class="ph ph-pencil-simple"></i> 编辑</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" onclick="toggleUTGrant(' + g.id + ')" title="' + (g.enabled ? '停用' : '启用') + '">' + (g.enabled ? '停用' : '启用') + '</button>' +
+      '<button type="button" class="btn portal-danger btn-sm" onclick="deleteUTGrant(' + g.id + ')" title="取消并收回该专属 Token"><i class="ph ph-x-circle"></i> 取消专属Token</button>';
+    card.appendChild(actCol);
+
+    rowWrap.appendChild(card);
+
+    var statusRow = document.createElement('div');
+    statusRow.id = 'utGrantTestStatus' + g.id;
+    statusRow.className = 'text-xs hidden';
+    statusRow.style.cssText = 'margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--c-border);';
+    rowWrap.appendChild(statusRow);
+
+    container.appendChild(rowWrap);
+  });
+}
+
+function onUTModeChange() {
+  var mode = document.querySelector('input[name=utMode]:checked').value;
+  if (mode === 'preset') {
+    document.getElementById('utPresetGroup').classList.remove('hidden');
+    document.getElementById('utCustomGroup').classList.add('hidden');
+  } else {
+    document.getElementById('utPresetGroup').classList.add('hidden');
+    document.getElementById('utCustomGroup').classList.remove('hidden');
+  }
+}
+
+function onUTSharedModelChange() {
+  var select = document.getElementById('utSharedModelSelect');
+  var opt = select.selectedOptions[0];
+  if (opt && opt.dataset.defaultLimit && !document.getElementById('utEditGrantId').value) {
+    document.getElementById('utDailyLimit').value = opt.dataset.defaultLimit;
+  }
+}
+
+function toggleUTKeyVisible(inputId) {
+  var input = document.getElementById(inputId);
+  if (!input) return;
+  input.type = input.type === 'password' ? 'text' : 'password';
+}
+
+function resetUTForm() {
+  document.getElementById('utEditGrantId').value = '';
+  document.getElementById('utFormHeading').innerHTML = '<i class="ph ph-plus-circle"></i> 为该用户设置专属 Token';
+  document.getElementById('utCancelEditBtn').classList.add('hidden');
+  document.querySelector('input[name=utMode][value=preset]').checked = true;
+  onUTModeChange();
+
+  document.getElementById('utPresetKeyOverride').value = '';
+  document.getElementById('utCustomApiKey').value = '';
+  document.getElementById('utCustomModelId').value = '';
+  document.getElementById('utCustomName').value = '';
+  document.getElementById('utCustomEndpoint').value = '';
+  document.getElementById('utDailyLimit').value = 50;
+  document.getElementById('utEnabled').checked = true;
+  document.getElementById('utAdminReply').value = '';
+  hideUTTestStatus();
+}
+
+function focusGrantFormForApproval() {
+  var heading = document.getElementById('utFormHeading');
+  heading.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  document.getElementById('utDailyLimit').focus();
+}
+
+function rejectUserApplication() {
+  var replyInput = (document.getElementById('utAdminReply').value || '').trim();
+  var reason = prompt('确定驳回该用户的专属 Token 激励计划申请吗？\n请输入驳回原因或回复说明（将通知至用户消息中心）：', replyInput || '暂不满足申请条件，建议继续打卡积累词汇后重新申请');
+  if (reason === null) return;
+  var userId = document.getElementById('utCurrentUserId').value;
+  fetch('/control/users/' + userId + '/token/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRFToken': getCsrfToken()
+    },
+    body: JSON.stringify({ operation: 'reject_application', admin_reply: reason.trim() })
+  })
+  .then(function(res) { return res.json(); })
+  .then(function(res) {
+    if (res.success) {
+      alert(res.message || '已驳回申请并向用户发送回复');
+      openUserTokenModal(userId);
+    } else {
+      alert(res.error || '操作失败');
+    }
+  })
+  .catch(function(err) {
+    alert('请求失败: ' + (err.message || '网络错误'));
+  });
+}
+
+function editUTGrant(grantId) {
+  if (!utData || !utData.grants) return;
+  var g = utData.grants.find(function(item) { return item.id === grantId; });
+  if (!g) return;
+
+  document.getElementById('utEditGrantId').value = g.id;
+  document.getElementById('utFormHeading').innerHTML = '<i class="ph ph-pencil-simple"></i> 编辑专属 Token（' + escapeHtml(g.name) + '）';
+  document.getElementById('utCancelEditBtn').classList.remove('hidden');
+
+  if (g.incentive_model_id) {
+    document.querySelector('input[name=utMode][value=preset]').checked = true;
+    document.getElementById('utSharedModelSelect').value = 'incentive_' + g.incentive_model_id;
+    document.getElementById('utPresetKeyOverride').value = '';
+  } else if (g.shared_model_id) {
+    document.querySelector('input[name=utMode][value=preset]').checked = true;
+    document.getElementById('utSharedModelSelect').value = 'shared_' + g.shared_model_id;
+    document.getElementById('utPresetKeyOverride').value = '';
+  } else {
+    document.querySelector('input[name=utMode][value=custom]').checked = true;
+    document.getElementById('utCustomName').value = g.name;
+    document.getElementById('utCustomModelId').value = g.model_id;
+    document.getElementById('utCustomEndpoint').value = g.endpoint;
+    document.getElementById('utCustomApiKey').value = '';
+  }
+  onUTModeChange();
+  document.getElementById('utDailyLimit').value = g.daily_limit;
+  document.getElementById('utEnabled').checked = g.enabled;
+
+  document.getElementById('utFormHeading').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function hideUTTestStatus() {
+  var el = document.getElementById('utTestStatus');
+  el.className = 'hidden';
+  el.textContent = '';
+}
+
+function showUTTestStatus(msg, isSuccess) {
+  var el = document.getElementById('utTestStatus');
+  el.classList.remove('hidden');
+  if (isSuccess) {
+    el.style.background = 'rgba(16, 185, 129, 0.12)';
+    el.style.color = '#059669';
+    el.style.border = '1px solid rgba(16, 185, 129, 0.3)';
+    el.innerHTML = '<i class="ph ph-check-circle" style="font-weight: 600;"></i> ' + escapeHtml(msg);
+  } else {
+    el.style.background = 'rgba(239, 68, 68, 0.12)';
+    el.style.color = '#dc2626';
+    el.style.border = '1px solid rgba(239, 68, 68, 0.3)';
+    el.innerHTML = '<i class="ph ph-x-circle" style="font-weight: 600;"></i> ' + escapeHtml(msg);
+  }
+}
+
+function testSingleGrant(grantId) {
+  var userId = document.getElementById('utCurrentUserId').value;
+  var btn = document.getElementById('utGrantTestBtn' + grantId);
+  var statusEl = document.getElementById('utGrantTestStatus' + grantId);
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i> 测试中';
+  }
+  if (statusEl) {
+    statusEl.classList.remove('hidden');
+    statusEl.style.color = 'var(--c-text-3)';
+    statusEl.textContent = '正在发起测试连接并验证 Key...';
+  }
+  fetch('/control/users/' + userId + '/token/test/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRFToken': getCsrfToken()
+    },
+    body: JSON.stringify({ grant_id: grantId })
+  })
+  .then(function(res) { return res.json(); })
+  .then(function(res) {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="ph ph-plugs-connected"></i> 测试';
+    }
+    if (statusEl) {
+      if (res.success) {
+        statusEl.style.color = 'var(--c-green, #059669)';
+        statusEl.innerHTML = '<i class="ph ph-check-circle"></i> ' + escapeHtml(res.message || '连接成功，API Key 有效！');
+      } else {
+        statusEl.style.color = 'var(--c-red, #dc2626)';
+        statusEl.innerHTML = '<i class="ph ph-x-circle"></i> ' + escapeHtml(res.error || '连接失败');
+      }
+    }
+  })
+  .catch(function(err) {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="ph ph-plugs-connected"></i> 测试';
+    }
+    if (statusEl) {
+      statusEl.style.color = 'var(--c-red, #dc2626)';
+      statusEl.textContent = '网络错误: ' + (err.message || '未知错误');
+    }
+  });
+}
+
+function testUTConnection() {
+  var userId = document.getElementById('utCurrentUserId').value;
+  var grantId = document.getElementById('utEditGrantId').value;
+  var mode = document.querySelector('input[name=utMode]:checked').value;
+  var btn = document.getElementById('utTestBtn');
+
+  var payload = {
+    grant_id: grantId ? parseInt(grantId, 10) : null,
+    mode: mode
+  };
+
+  if (mode === 'preset') {
+    var select = document.getElementById('utSharedModelSelect');
+    payload.preset_choice = select.value;
+    payload.secret = document.getElementById('utPresetKeyOverride').value.trim();
+    var opt = select.selectedOptions[0];
+    if (opt) {
+      payload.model_id = opt.dataset.modelId;
+      payload.endpoint = opt.dataset.endpoint;
+      payload.name = opt.dataset.name;
+    }
+  } else {
+    payload.endpoint = document.getElementById('utCustomEndpoint').value.trim();
+    payload.model_id = document.getElementById('utCustomModelId').value.trim();
+    payload.secret = document.getElementById('utCustomApiKey').value.trim();
+    payload.name = document.getElementById('utCustomName').value.trim();
+  }
+
+  btn.disabled = true;
+  btn.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i> 测试中...';
+  hideUTTestStatus();
+
+  fetch('/control/users/' + userId + '/token/test/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRFToken': getCsrfToken()
+    },
+    body: JSON.stringify(payload)
+  })
+  .then(function(res) { return res.json(); })
+  .then(function(res) {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="ph ph-plugs-connected"></i> 测试连接';
+    if (res.success) {
+      showUTTestStatus(res.message || '连接成功，API Key 有效！', true);
+    } else {
+      showUTTestStatus(res.error || '测试失败', false);
+    }
+  })
+  .catch(function(err) {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="ph ph-plugs-connected"></i> 测试连接';
+    showUTTestStatus('请求错误: ' + (err.message || '网络异常'), false);
+  });
+}
+
+function submitUTForm() {
+  var userId = document.getElementById('utCurrentUserId').value;
+  var grantId = document.getElementById('utEditGrantId').value;
+  var mode = document.querySelector('input[name=utMode]:checked').value;
+  var dailyLimit = parseInt(document.getElementById('utDailyLimit').value, 10);
+  var enabled = document.getElementById('utEnabled').checked;
+  var btn = document.getElementById('utSaveBtn');
+
+  if (!dailyLimit || dailyLimit < 1) {
+    alert('请填写有效的每日请求次数上限（至少 1 次）。');
+    return;
+  }
+
+  var payload = {
+    operation: 'save',
+    grant_id: grantId ? parseInt(grantId, 10) : null,
+    mode: mode,
+    daily_limit: dailyLimit,
+    enabled: enabled,
+    admin_reply: (document.getElementById('utAdminReply').value || '').trim()
+  };
+
+  if (mode === 'preset') {
+    var sharedSelect = document.getElementById('utSharedModelSelect');
+    if (!sharedSelect.value) {
+      alert('请在 API 列表中选择一个模型。');
+      return;
+    }
+    payload.preset_choice = sharedSelect.value;
+    payload.secret = document.getElementById('utPresetKeyOverride').value.trim();
+  } else {
+    var key = document.getElementById('utCustomApiKey').value.trim();
+    var modelId = document.getElementById('utCustomModelId').value.trim();
+    var endpoint = document.getElementById('utCustomEndpoint').value.trim();
+    var name = document.getElementById('utCustomName').value.trim();
+
+    if (!modelId) {
+      alert('请填写模型 ID。');
+      return;
+    }
+    if (!endpoint) {
+      alert('请填写完整接口请求地址。');
+      return;
+    }
+    if (!grantId && !key) {
+      alert('新添加自定义模型时必须填写 API Key。');
+      return;
+    }
+    payload.model_id = modelId;
+    payload.endpoint = endpoint;
+    payload.name = name || '专属激励模型';
+    payload.secret = key;
+  }
+
+  btn.disabled = true;
+  btn.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i> 保存中...';
+
+  fetch('/control/users/' + userId + '/token/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRFToken': getCsrfToken()
+    },
+    body: JSON.stringify(payload)
+  })
+  .then(function(res) { return res.json(); })
+  .then(function(res) {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="ph ph-check"></i> 保存并生效';
+    if (res.success) {
+      openUserTokenModal(userId);
+    } else {
+      alert(res.error || '保存失败');
+    }
+  })
+  .catch(function(err) {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="ph ph-check"></i> 保存并生效';
+    alert('网络请求失败：' + (err.message || '未知错误'));
+  });
+}
+
+function toggleUTGrant(grantId) {
+  var userId = document.getElementById('utCurrentUserId').value;
+  fetch('/control/users/' + userId + '/token/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRFToken': getCsrfToken()
+    },
+    body: JSON.stringify({ operation: 'toggle', grant_id: grantId })
+  })
+  .then(function(res) { return res.json(); })
+  .then(function(res) {
+    if (res.success) {
+      openUserTokenModal(userId);
+    } else {
+      alert(res.error || '操作失败');
+    }
+  });
+}
+
+function deleteUTGrant(grantId) {
+  if (!confirm('确定取消并收回该用户的这个专属激励 Token？\n取消后该用户将立即无法再使用此模型。')) return;
+  var userId = document.getElementById('utCurrentUserId').value;
+  fetch('/control/users/' + userId + '/token/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRFToken': getCsrfToken()
+    },
+    body: JSON.stringify({ operation: 'delete', grant_id: grantId })
+  })
+  .then(function(res) { return res.json(); })
+  .then(function(res) {
+    if (res.success) {
+      openUserTokenModal(userId);
+    } else {
+      alert(res.error || '取消失败');
+    }
+  });
+}
+
+function revokeAllGrantsForUser() {
+  if (!confirm('确定要取消并收回该用户的全部专属激励 Token 吗？\n取消后该用户将不再拥有任何专属激励额度。')) return;
+  var userId = document.getElementById('utCurrentUserId').value;
+  fetch('/control/users/' + userId + '/token/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRFToken': getCsrfToken()
+    },
+    body: JSON.stringify({ operation: 'revoke_all' })
+  })
+  .then(function(res) { return res.json(); })
+  .then(function(res) {
+    if (res.success) {
+      openUserTokenModal(userId);
+    } else {
+      alert(res.error || '操作失败');
+    }
+  });
+}
+</script>

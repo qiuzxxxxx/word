@@ -17,6 +17,7 @@ class Command(BaseCommand):
         if not getattr(settings, 'LOCAL_WEB', False):
             raise CommandError('此命令仅用于本地网页版。')
         call_command('migrate', interactive=False, verbosity=0)
+        call_command('prune_activity')
         with transaction.atomic():
             if not UserSettings.objects.exists() and not Word.objects.exists():
                 call_command('import_words', str(settings.BASE_DIR / 'data/hongbaoshu.json'), skip_ai=True,
@@ -36,8 +37,6 @@ class Command(BaseCommand):
                 tester = users.create_user('cs', email='cs@example.test', password='123456')
                 Account.objects.create(user=tester)
             else:
-                tester.is_active = True
-                tester.save(update_fields=['is_active'])
                 Account.objects.get_or_create(user=tester)
         call_command('prepare_learning', stdout=io.StringIO())
         self.stdout.write(f'本地邮件目录：{settings.EMAIL_FILE_PATH}')

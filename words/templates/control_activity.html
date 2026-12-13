@@ -1,0 +1,60 @@
+{% extends 'portal_shell.html' %}
+{% block title %}{% if is_api %}API 调用状态{% else %}登录日志{% endif %}{% endblock %}
+{% block portal_nav %}
+<a class="btn btn-secondary" href="{% url 'site_control' %}"><i class="ph ph-arrow-left" aria-hidden="true"></i> 返回站点管理</a>
+{% endblock %}
+{% block portal %}
+<header class="control-heading">
+  <div>
+    <h1>{% if is_api %}API 调用状态{% else %}登录日志{% endif %}</h1>
+    <p class="portal-muted">保留最近 {{ retention_days }} 天的记录。{% if is_api %}日常调用状态以 HTTP 请求结果为准。{% endif %}</p>
+  </div>
+  <nav class="portal-actions" aria-label="后台记录">
+    <a class="btn {% if is_api %}btn-primary{% else %}btn-secondary{% endif %}" href="{% url 'control_api_status' %}"{% if is_api %} aria-current="page"{% endif %}>API 调用状态</a>
+    <a class="btn {% if not is_api %}btn-primary{% else %}btn-secondary{% endif %}" href="{% url 'control_login_logs' %}"{% if not is_api %} aria-current="page"{% endif %}>登录日志</a>
+  </nav>
+</header>
+
+<section class="portal-panel control-panel" aria-labelledby="activity-title">
+  <h2 id="activity-title">{% if is_api %}调用记录{% else %}登录记录{% endif %}</h2>
+  {% if account_filter %}
+  <p class="portal-muted">当前账号 <a href="{% url 'control_user_details' account_filter.pk %}">{{ account_filter.user.username }}</a></p>
+  {% endif %}
+  <dl class="control-metrics">
+    <div><dt>总计</dt><dd>{{ summary.total }}</dd></div>
+    <div><dt>成功</dt><dd>{{ summary.succeeded }}</dd></div>
+    <div><dt>{% if is_api %}未成功{% else %}失败或受限{% endif %}</dt><dd>{{ unsuccessful }}</dd></div>
+  </dl>
+  <form method="get" class="control-search" aria-label="筛选记录">
+    {% if account_filter %}<input type="hidden" name="account" value="{{ account_filter.pk }}">{% endif %}
+    {% if is_api %}
+    <select class="form-input control-status-filter" name="source" aria-label="调用来源">
+      <option value="">全部来源</option>
+      {% for value, label in source_options %}
+      <option value="{{ value }}"{% if source == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    {% else %}
+    <div class="control-search-field">
+      <i class="ph ph-magnifying-glass" aria-hidden="true"></i>
+      <input class="form-input" name="q" value="{{ query }}" maxlength="150" type="search" placeholder="搜索用户名" aria-label="用户名">
+    </div>
+    {% endif %}
+    <select class="form-input control-status-filter" name="result" aria-label="结果">
+      <option value="">全部结果</option>
+      {% for value, label in result_options %}
+      <option value="{{ value }}"{% if result == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-secondary" type="submit">筛选</button>
+  </form>
+  {% include 'partials/control_activity_rows.html' %}
+  {% if events.has_other_pages %}
+  <nav class="portal-actions control-pagination" aria-label="记录分页">
+    {% if events.has_previous %}<a class="btn btn-secondary" href="{% querystring page=events.previous_page_number %}">上一页</a>{% endif %}
+    <span class="portal-muted">第 {{ events.number }} / {{ events.paginator.num_pages }} 页</span>
+    {% if events.has_next %}<a class="btn btn-secondary" href="{% querystring page=events.next_page_number %}">下一页</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

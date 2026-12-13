@@ -156,11 +156,13 @@
       return VOCAB_API.post(AGREE_URL, { text_hash: textHash });
     }).then(function (d) {
       if (d && d.success) {
+        var wasGate = isGate();
         manualConsent = false;
         mask.classList.remove('privacy-gate');
         closeViewer();
         showStatement();
         applyMode();
+        if (wasGate) document.dispatchEvent(new Event('vocab:privacy-agreed'));
         showToast('已同意《用户许可与使用协议》，欢迎使用', 'success');
         var line = document.getElementById('privacyStatusLine');
         if (line) line.textContent = '您已同意 ' + (d.version || CURRENT_VERSION) + ' 版协议';

@@ -156,7 +156,7 @@
   <div class="card-header">学习进度</div>
   <div class="card-grid">
     <div class="stat-card">
-      <div class="stat-value">
+      <div class="stat-value" id="wordStudyStatus">
         {% if progress.status == 'mastered' %}已掌握
         {% elif progress.status == 'learning' %}学习中
         {% elif progress.status == 'reviewing' %}复习中
@@ -179,6 +179,18 @@
     </div>
   </div>
 </div>
+
+{% if senses %}
+<section class="card mt-6" aria-labelledby="sense-progress-heading">
+  <h2 class="card-header" id="sense-progress-heading">词义掌握度</h2>
+  <ul class="text-secondary">
+    {% for sense in senses %}
+    <li>{% if sense.pos %}<span>{{ sense.pos }}</span> {% endif %}<strong>{{ sense.meaning }}</strong> · {{ sense.label }}{% if sense.total %}（答对 {{ sense.passed }} / {{ sense.total }} 次）{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <a class="btn btn-secondary" href="{% url 'words:sense_review' %}?word={{ word.pk }}">练习这个词的薄弱义项</a>
+</section>
+{% endif %}
 
 <div class="mt-6 flex gap-2">
   <a href="{% url 'words:word_list' %}" class="btn btn-secondary">返回词库</a>
@@ -259,16 +271,11 @@ async function saveNote() {
 
 async function toggleMastery() {
   try {
-    const response = await fetch('/api/toggle/{{ word.id }}/', {
-      method: 'POST',
-      headers: {
-        'X-CSRFToken': '{{ csrf_token }}'
-      }
-    });
-    const data = await response.json();
+    const data = await VOCAB_API.post('{% url "words:api_toggle_mastery" word_id=word.id %}', {});
     if (data.success) {
       if (data.auto_checked) showToast('今日已背诵 30 词，自动打卡成功！', 'success');
       const btn = document.getElementById('masteryToggleBtn');
+      document.getElementById('wordStudyStatus').textContent = data.is_mastered ? '已掌握' : '学习中';
       if (data.is_mastered) {
         btn.className = 'btn btn-primary btn-lg';
         btn.innerHTML = '<i class="ph ph-check-circle"></i> 会';

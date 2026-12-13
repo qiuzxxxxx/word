@@ -1,0 +1,54 @@
+<section class="portal-panel control-overview" aria-label="站点概览">
+  <div class="control-online" data-control-online="{% url 'control_online' %}">
+    <h2><i class="ph ph-broadcast" aria-hidden="true"></i> 当前在线</h2>
+    <p class="control-online-number" role="status" aria-atomic="true"><span class="sr-only">当前在线 </span><strong data-online-count>{{ online.count }}</strong> 人</p>
+    <p class="portal-muted">近 {{ online_window_minutes }} 分钟活跃的普通账号，网页和桌面端合并去重。</p>
+    <p class="control-online-update portal-muted">
+      <span data-online-label>更新时间</span> <span data-online-time>{{ online.updated_at }}</span>
+    </p>
+  </div>
+  <dl class="control-overview-metrics">
+    <div>
+      <dt>用户总数</dt><dd>{{ overview.total }}</dd>
+      <dd class="portal-muted">正常 {{ overview.active }}（{{ active_rate }}%） · 封禁 {{ overview.banned }}</dd>
+      <dd class="portal-muted">近 7 天登录 {{ overview.recent }} 人</dd>
+    </div>
+    <div>
+      <dt>待处理事项</dt><dd>{{ pending_total }}</dd>
+      <dd class="portal-muted">申请 {{ pending_grant_applications_count }} · 留言 {{ pending_feedback }}</dd>
+    </div>
+    <div>
+      <dt>公共模型用量</dt><dd>{{ total_today_ai_calls }} <small>次</small></dd>
+      <dd class="portal-muted">今日 · {{ shared_models|length }} 个公共模型</dd>
+    </div>
+    <div>
+      <dt>专属 Token</dt><dd>{{ total_active_grants_count }} <small>条</small></dd>
+      <dd class="portal-muted">已授权 {{ total_grant_users_count }} 人</dd>
+    </div>
+  </dl>
+</section>
+
+<section class="control-trends" aria-labelledby="control-trends-title">
+  <header class="control-trends-header">
+    <h2 id="control-trends-title">近 7 天趋势</h2>
+    <span class="portal-muted">按站点时区统计</span>
+  </header>
+  <div class="control-charts">
+    {% for chart in activity_charts %}
+    <figure class="portal-panel control-chart">
+      <figcaption>{{ chart.title }} <span class="portal-muted">（{{ chart.unit }}）</span></figcaption>
+      <ul class="control-chart-bars" role="list">
+        {% for day, count in chart.days %}
+        <li title="{{ day|date:'Y-m-d' }} · {{ count }}{{ chart.unit }}">
+          <span class="control-chart-value">{{ count }}</span>
+          <span class="control-chart-column" aria-hidden="true">
+            <span class="control-chart-bar{% if count %} control-chart-bar--nonzero{% endif %}" style="--bar-height: {% widthratio count chart.peak 100 %}%"></span>
+          </span>
+          <time datetime="{{ day|date:'Y-m-d' }}">{{ day|date:'m/d' }}</time>
+        </li>
+        {% endfor %}
+      </ul>
+    </figure>
+    {% endfor %}
+  </div>
+</section>

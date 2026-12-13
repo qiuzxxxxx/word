@@ -4,7 +4,9 @@
 {% block portal %}
 <section class="portal-panel portal-auth-panel" aria-labelledby="register-title">
   <h1 id="register-title">邮箱注册</h1>
-  {% if unavailable %}
+  {% if registration_closed %}
+    <p class="portal-notice" role="status">公开注册已关闭。如需开通账号，请联系管理员。</p>
+  {% elif unavailable %}
     <p class="portal-notice" role="status">邮箱注册暂未开放。</p>
   {% else %}
     {% if notice %}<p class="portal-notice" role="status">{{ notice }}</p>{% endif %}

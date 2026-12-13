@@ -1,0 +1,499 @@
+<!-- ===== 消息中心与公开留言板弹窗 ===== -->
+<div id="messageCenterModal" class="modal-overlay hidden" onclick="if (event.target === this) closeMessageCenterModal()">
+  <div class="modal" style="max-width: 680px; width: min(680px, calc(100vw - 32px)); max-height: 88vh; display: flex; flex-direction: column; padding: 0; overflow: hidden;" role="dialog" aria-modal="true" aria-labelledby="mcModalTitle">
+    
+    <!-- 头部导航与操作 -->
+    <div style="display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--c-border); background: var(--c-surface); flex-shrink: 0;">
+      <div style="display: flex; gap: 8px; align-items: center;" role="tablist">
+        <button type="button" id="tabMyMessages" class="btn btn-sm btn-primary" onclick="switchMessageTab('mine')" style="display: inline-flex; align-items: center; gap: 6px;">
+          <i class="ph ph-bell"></i>
+          <span>我的消息</span>
+          <span id="mcTabUnreadBadge" class="portal-pill portal-pill--warn hidden" style="font-size: 0.7rem; padding: 0 5px; height: 18px; line-height: 18px;">0</span>
+        </button>
+        <button type="button" id="tabPublicBoard" class="btn btn-sm btn-secondary" onclick="switchMessageTab('public')" style="display: inline-flex; align-items: center; gap: 6px;">
+          <i class="ph ph-chats-circle"></i>
+          <span>公开留言板</span>
+        </button>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="closeMessageCenterModal()" title="关闭" aria-label="关闭" style="padding: 6px;">
+        <i class="ph ph-x" style="font-size: 1.15rem;"></i>
+      </button>
+    </div>
+
+    <!-- 主体区域 -->
+    <div style="flex: 1; overflow-y: auto; padding: 16px 20px; background: var(--c-bg);">
+      
+      <!-- 加载提示 -->
+      <div id="mcLoading" style="text-align: center; padding: 3rem 0; color: var(--c-text-3);">
+        <i class="ph ph-spinner ph-spin" style="font-size: 2rem;"></i>
+        <p style="margin-top: 0.5rem; font-size: 0.9rem;">正在加载消息...</p>
+      </div>
+
+      <!-- 视图 1：我的消息 -->
+      <div id="paneMyMessages" class="hidden">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+          <span style="font-size: 0.85rem; color: var(--c-text-2);">
+            接收管理员对您的留言回复、专属 Token 申请审核结果与官方通知。
+          </span>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="markAllMessagesAsRead()" style="font-size: 0.8rem; padding: 3px 10px;">
+            <i class="ph ph-check-double"></i> 全部标为已读
+          </button>
+        </div>
+        
+        <div id="myMessagesContainer" style="display: flex; flex-direction: column; gap: 12px;"></div>
+      </div>
+
+      <!-- 视图 2：公开留言板 -->
+      <div id="panePublicBoard" class="hidden">
+        <!-- 顶部操作条：分类筛选与发布入口 -->
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+          <!-- 分类筛选器 -->
+          <div id="mcCategoryFilter" style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-xs btn-primary mc-cat-btn" data-cat="" onclick="filterPublicMessages('')">全部</button>
+            <button type="button" class="btn btn-xs btn-secondary mc-cat-btn" data-cat="question" onclick="filterPublicMessages('question')">使用疑问</button>
+            <button type="button" class="btn btn-xs btn-secondary mc-cat-btn" data-cat="suggestion" onclick="filterPublicMessages('suggestion')">功能建议</button>
+            <button type="button" class="btn btn-xs btn-secondary mc-cat-btn" data-cat="bug" onclick="filterPublicMessages('bug')">问题反馈</button>
+            <button type="button" class="btn btn-xs btn-secondary mc-cat-btn" data-cat="other" onclick="filterPublicMessages('other')">其他</button>
+          </div>
+
+          <button type="button" class="btn btn-primary btn-sm" id="mcToggleComposerBtn" onclick="toggleQuickComposer()" style="display: inline-flex; align-items: center; gap: 5px;">
+            <i class="ph ph-pen"></i> <span>我要留言</span>
+          </button>
+        </div>
+
+        <!-- 快速提问/留言输入框（默认折叠） -->
+        <div id="quickComposerWrap" class="hidden" style="background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 8px; padding: 14px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.04);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+            <strong style="font-size: 0.95rem; color: var(--c-text); display: flex; align-items: center; gap: 6px;">
+              <i class="ph ph-chat-teardrop-text" style="color: var(--c-primary);"></i> 提交留言或咨询
+            </strong>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="toggleQuickComposer()"><i class="ph ph-x"></i></button>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 140px 1fr; gap: 10px; margin-bottom: 10px;">
+            <div>
+              <label class="form-label" style="font-size: 0.8rem; margin-bottom: 3px;">留言类型</label>
+              <select id="mcPostCategory" class="form-input" style="font-size: 0.85rem; padding: 4px 8px;">
+                <option value="question">使用疑问</option>
+                <option value="suggestion">功能建议</option>
+                <option value="bug">问题反馈</option>
+                <option value="other">其他</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label" style="font-size: 0.8rem; margin-bottom: 3px;">联系方式（选填，仅管理员可见）</label>
+              <input type="text" id="mcPostContact" class="form-input" placeholder="邮箱 / QQ（将严格保密，不公开）" maxlength="150" style="font-size: 0.85rem; padding: 4px 8px;">
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" style="font-size: 0.8rem; margin-bottom: 3px;">留言内容 <span style="color: var(--c-red);">*</span></label>
+            <textarea id="mcPostBody" class="form-input" rows="3" placeholder="请详细描述你在学习中遇到的问题或想要的优化建议..." style="width: 100%; font-size: 0.875rem; line-height: 1.5;"></textarea>
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+            <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.85rem; cursor: pointer; user-select: none;">
+              <input type="checkbox" id="mcPostIsPublic">
+              <span>公开到全站留言板 <span class="portal-muted" style="font-size: 0.78rem;">（其他学习者可浏览此答疑）</span></span>
+            </label>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="toggleQuickComposer()">取消</button>
+              <button type="button" class="btn btn-primary btn-sm" id="mcSubmitPostBtn" onclick="submitQuickMessage()">
+                <i class="ph ph-paper-plane-tilt"></i> 提交留言
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 公开留言列表 -->
+        <div id="publicMessagesContainer" style="display: flex; flex-direction: column; gap: 12px;"></div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  var mcData = {
+    unread_count: 0,
+    my_messages: [],
+    public_messages: [],
+    currentTab: 'mine',
+    currentPublicCat: ''
+  };
+
+  function getCsrfToken() {
+    var input = document.querySelector('[name=csrfmiddlewaretoken]');
+    if (input) return input.value;
+    var match = document.cookie.match(/csrftoken=([^;]+)/);
+    return match ? match[1] : '';
+  }
+
+  function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function formatMultiline(str) {
+    return escapeHtml(str).replace(/\n/g, '<br>');
+  }
+
+  window.openMessageCenterModal = function(tab) {
+    var modal = document.getElementById('messageCenterModal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    switchMessageTab(tab || mcData.currentTab || 'mine');
+    loadMessageCenterData();
+  };
+
+  window.closeMessageCenterModal = function() {
+    var modal = document.getElementById('messageCenterModal');
+    if (modal) modal.classList.add('hidden');
+  };
+
+  window.switchMessageTab = function(tab) {
+    mcData.currentTab = tab;
+    var tabMine = document.getElementById('tabMyMessages');
+    var tabPublic = document.getElementById('tabPublicBoard');
+    var paneMine = document.getElementById('paneMyMessages');
+    var panePublic = document.getElementById('panePublicBoard');
+
+    if (tab === 'public') {
+      tabMine.className = 'btn btn-sm btn-secondary';
+      tabPublic.className = 'btn btn-sm btn-primary';
+      paneMine.classList.add('hidden');
+      panePublic.classList.remove('hidden');
+    } else {
+      tabMine.className = 'btn btn-sm btn-primary';
+      tabPublic.className = 'btn btn-sm btn-secondary';
+      paneMine.classList.remove('hidden');
+      panePublic.classList.add('hidden');
+    }
+  };
+
+  function updateUnreadBadges(count) {
+    mcData.unread_count = count || 0;
+    var dot = document.getElementById('messageDot');
+    var tabBadge = document.getElementById('mcTabUnreadBadge');
+
+    if (dot) {
+      if (mcData.unread_count > 0) {
+        dot.classList.remove('hidden');
+        if (mcData.unread_count > 9) {
+          dot.textContent = '9+';
+          dot.classList.add('has-count');
+        } else if (mcData.unread_count > 1) {
+          dot.textContent = mcData.unread_count;
+          dot.classList.add('has-count');
+        } else {
+          dot.textContent = '';
+          dot.classList.remove('has-count');
+        }
+      } else {
+        dot.classList.add('hidden');
+        dot.textContent = '';
+      }
+    }
+
+    if (tabBadge) {
+      if (mcData.unread_count > 0) {
+        tabBadge.classList.remove('hidden');
+        tabBadge.textContent = mcData.unread_count > 99 ? '99+' : mcData.unread_count;
+      } else {
+        tabBadge.classList.add('hidden');
+      }
+    }
+  }
+
+  function loadMessageCenterData(cat) {
+    var url = '/api/user-messages/';
+    if (cat) url += '?category=' + encodeURIComponent(cat);
+
+    document.getElementById('mcLoading').classList.remove('hidden');
+
+    fetch(url, { headers: { 'Accept': 'application/json' } })
+      .then(function(res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function(data) {
+        document.getElementById('mcLoading').classList.add('hidden');
+        if (data.success) {
+          mcData.unread_count = data.unread_count;
+          mcData.my_messages = data.my_messages || [];
+          mcData.public_messages = data.public_messages || [];
+          updateUnreadBadges(data.unread_count);
+          renderMyMessages(mcData.my_messages);
+          renderPublicMessages(mcData.public_messages);
+        }
+      })
+      .catch(function(err) {
+        document.getElementById('mcLoading').innerHTML = '<div style="color: var(--c-red);"><i class="ph ph-warning"></i> 加载消息失败：' + escapeHtml(err.message || '网络错误') + '</div>';
+      });
+  }
+
+  function renderMyMessages(list) {
+    var container = document.getElementById('myMessagesContainer');
+    container.innerHTML = '';
+
+    if (!list || list.length === 0) {
+      container.innerHTML = '<div style="text-align: center; padding: 3rem 1rem; color: var(--c-text-3); background: var(--c-surface); border-radius: 8px; border: 1px dashed var(--c-border);">' +
+        '<i class="ph ph-envelope-open" style="font-size: 2.2rem; opacity: 0.6;"></i>' +
+        '<p style="margin-top: 0.6rem; font-size: 0.9rem;">暂无消息通知。在「公开留言板」留言或申请专属 Token 后，官方答复将在此处呈现。</p></div>';
+      return;
+    }
+
+    list.forEach(function(item) {
+      var card = document.createElement('div');
+      card.style.cssText = 'background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 8px; padding: 14px; position: relative;';
+      if (!item.is_read) {
+        card.style.borderColor = 'var(--c-primary)';
+        card.style.boxShadow = '0 0 0 1px var(--c-primary)';
+      }
+
+      var header = document.createElement('div');
+      header.style.cssText = 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;';
+      
+      var leftMeta = document.createElement('div');
+      leftMeta.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;';
+      
+      var iconHtml = item.type === 'token_grant' ? '<i class="ph ph-key" style="color: var(--c-primary);"></i> ' : '<i class="ph ph-chat-teardrop" style="color: var(--c-primary);"></i> ';
+      leftMeta.innerHTML = '<strong>' + iconHtml + escapeHtml(item.title) + '</strong>' +
+        '<span class="portal-pill" style="font-size: 0.72rem; padding: 1px 6px;">' + escapeHtml(item.category_display) + '</span>';
+
+      if (!item.is_read) {
+        leftMeta.innerHTML += '<span class="portal-pill portal-pill--warn" style="font-size: 0.7rem; padding: 1px 6px;">未读</span>';
+      } else {
+        leftMeta.innerHTML += '<span class="portal-pill portal-pill--good" style="font-size: 0.7rem; padding: 1px 6px;">已读</span>';
+      }
+
+      var timeMeta = document.createElement('time');
+      timeMeta.style.cssText = 'font-size: 0.78rem; color: var(--c-text-3);';
+      timeMeta.textContent = item.created_at;
+
+      header.appendChild(leftMeta);
+      header.appendChild(timeMeta);
+      card.appendChild(header);
+
+      // 用户提交内容
+      var userContent = document.createElement('div');
+      userContent.style.cssText = 'font-size: 0.88rem; line-height: 1.5; color: var(--c-text); background: var(--c-bg); border-radius: 6px; padding: 8px 12px; margin-bottom: 8px;';
+      var prefix = item.type === 'token_grant' ? '申请说明：' : '留言内容：';
+      userContent.innerHTML = '<span style="color: var(--c-text-3); font-weight: 500;">' + prefix + '</span>' + formatMultiline(item.body);
+      card.appendChild(userContent);
+
+      // 管理员回复模块
+      if (item.admin_reply) {
+        var replyBox = document.createElement('div');
+        replyBox.style.cssText = 'background: rgba(16, 185, 129, 0.08); border-left: 3px solid var(--c-primary); border-radius: 4px; padding: 10px 12px; font-size: 0.88rem;';
+        
+        var replyHead = document.createElement('div');
+        replyHead.style.cssText = 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;';
+        replyHead.innerHTML = '<strong style="color: var(--c-primary); font-size: 0.84rem; display: flex; align-items: center; gap: 4px;">' +
+          '<i class="ph ph-chat-circle-dots"></i> 管理员官方回复' +
+          '</strong>' +
+          '<span style="font-size: 0.75rem; color: var(--c-text-3);">' + escapeHtml(item.replied_at) + '</span>';
+        replyBox.appendChild(replyHead);
+
+        var replyBody = document.createElement('div');
+        replyBody.style.cssText = 'line-height: 1.5; color: var(--c-text);';
+        replyBody.innerHTML = formatMultiline(item.admin_reply);
+        replyBox.appendChild(replyBody);
+
+        card.appendChild(replyBox);
+      } else {
+        var waitBox = document.createElement('div');
+        waitBox.style.cssText = 'font-size: 0.8rem; color: var(--c-text-3); display: flex; align-items: center; gap: 4px;';
+        waitBox.innerHTML = '<i class="ph ph-hourglass-simple"></i> <span>已提交，等待管理员核对与处理回复...</span>';
+        card.appendChild(waitBox);
+      }
+
+      container.appendChild(card);
+    });
+  }
+
+  function renderPublicMessages(list) {
+    var container = document.getElementById('publicMessagesContainer');
+    container.innerHTML = '';
+
+    if (!list || list.length === 0) {
+      container.innerHTML = '<div style="text-align: center; padding: 3rem 1rem; color: var(--c-text-3); background: var(--c-surface); border-radius: 8px; border: 1px dashed var(--c-border);">' +
+        '<i class="ph ph-chats" style="font-size: 2.2rem; opacity: 0.6;"></i>' +
+        '<p style="margin-top: 0.6rem; font-size: 0.9rem;">暂无公开留言。点击上方「我要留言」提出你的疑问或建议吧！</p></div>';
+      return;
+    }
+
+    list.forEach(function(item) {
+      var card = document.createElement('div');
+      card.style.cssText = 'background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 8px; padding: 14px;';
+
+      var header = document.createElement('div');
+      header.style.cssText = 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;';
+      
+      var leftMeta = document.createElement('div');
+      leftMeta.style.cssText = 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;';
+      leftMeta.innerHTML = '<strong style="font-size: 0.92rem; color: var(--c-text);">' +
+        '<i class="ph ph-user" style="color: var(--c-text-3);"></i> ' + escapeHtml(item.author) + '</strong>' +
+        '<span class="portal-pill" style="font-size: 0.72rem; padding: 1px 6px;">' + escapeHtml(item.category_display) + '</span>' +
+        '<span class="portal-pill portal-pill--good" style="font-size: 0.7rem; padding: 1px 5px;"><i class="ph ph-globe"></i> 公开</span>';
+
+      var timeMeta = document.createElement('time');
+      timeMeta.style.cssText = 'font-size: 0.78rem; color: var(--c-text-3);';
+      timeMeta.textContent = item.created_at;
+
+      header.appendChild(leftMeta);
+      header.appendChild(timeMeta);
+      card.appendChild(header);
+
+      // 问题内容
+      var bodyEl = document.createElement('div');
+      bodyEl.style.cssText = 'font-size: 0.88rem; line-height: 1.55; color: var(--c-text); margin-bottom: 10px;';
+      bodyEl.innerHTML = formatMultiline(item.body);
+      card.appendChild(bodyEl);
+
+      // 官方回复
+      if (item.admin_reply) {
+        var replyBox = document.createElement('div');
+        replyBox.style.cssText = 'background: rgba(16, 185, 129, 0.08); border-left: 3px solid var(--c-primary); border-radius: 4px; padding: 10px 12px; font-size: 0.88rem;';
+        
+        var replyHead = document.createElement('div');
+        replyHead.style.cssText = 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;';
+        replyHead.innerHTML = '<strong style="color: var(--c-primary); font-size: 0.84rem; display: flex; align-items: center; gap: 4px;">' +
+          '<i class="ph ph-seal-check"></i> 管理员官方解答' +
+          '</strong>' +
+          '<span style="font-size: 0.75rem; color: var(--c-text-3);">' + escapeHtml(item.replied_at) + '</span>';
+        replyBox.appendChild(replyHead);
+
+        var replyContent = document.createElement('div');
+        replyContent.style.cssText = 'line-height: 1.5; color: var(--c-text);';
+        replyContent.innerHTML = formatMultiline(item.admin_reply);
+        replyBox.appendChild(replyContent);
+
+        card.appendChild(replyBox);
+      } else {
+        var waitBox = document.createElement('div');
+        waitBox.style.cssText = 'font-size: 0.8rem; color: var(--c-text-3);';
+        waitBox.innerHTML = '<i class="ph ph-clock"></i> 待管理员答复';
+        card.appendChild(waitBox);
+      }
+
+      container.appendChild(card);
+    });
+  }
+
+  window.filterPublicMessages = function(cat) {
+    mcData.currentPublicCat = cat;
+    var btns = document.querySelectorAll('#mcCategoryFilter .mc-cat-btn');
+    btns.forEach(function(b) {
+      if (b.dataset.cat === cat) {
+        b.className = 'btn btn-xs btn-primary mc-cat-btn';
+      } else {
+        b.className = 'btn btn-xs btn-secondary mc-cat-btn';
+      }
+    });
+    loadMessageCenterData(cat);
+  };
+
+  window.toggleQuickComposer = function() {
+    var wrap = document.getElementById('quickComposerWrap');
+    if (wrap.classList.contains('hidden')) {
+      wrap.classList.remove('hidden');
+      document.getElementById('mcPostBody').focus();
+    } else {
+      wrap.classList.add('hidden');
+    }
+  };
+
+  window.submitQuickMessage = function() {
+    var body = document.getElementById('mcPostBody').value.trim();
+    if (!body) {
+      alert('请填写留言内容。');
+      return;
+    }
+    var category = document.getElementById('mcPostCategory').value;
+    var contact = document.getElementById('mcPostContact').value.trim();
+    var isPublic = document.getElementById('mcPostIsPublic').checked;
+    var btn = document.getElementById('mcSubmitPostBtn');
+
+    btn.disabled = true;
+    btn.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i> 提交中...';
+
+    fetch('/api/user-messages/post/', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': getCsrfToken()
+      },
+      body: JSON.stringify({
+        category: category,
+        body: body,
+        contact: contact,
+        is_public: isPublic
+      })
+    })
+    .then(function(res) { return res.json(); })
+    .then(function(data) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="ph ph-paper-plane-tilt"></i> 提交留言';
+      if (data.success) {
+        alert(data.message || '留言已提交！');
+        document.getElementById('mcPostBody').value = '';
+        document.getElementById('mcPostIsPublic').checked = false;
+        toggleQuickComposer();
+        loadMessageCenterData(mcData.currentPublicCat);
+      } else {
+        alert(data.error || '提交失败');
+      }
+    })
+    .catch(function(err) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="ph ph-paper-plane-tilt"></i> 提交留言';
+      alert('请求错误: ' + (err.message || '网络异常'));
+    });
+  };
+
+  window.markAllMessagesAsRead = function() {
+    fetch('/api/user-messages/read/', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': getCsrfToken()
+      },
+      body: JSON.stringify({ type: 'all' })
+    })
+    .then(function(res) { return res.json(); })
+    .then(function(data) {
+      if (data.success) {
+        updateUnreadBadges(0);
+        mcData.my_messages.forEach(function(m) { m.is_read = true; });
+        renderMyMessages(mcData.my_messages);
+      }
+    })
+    .catch(function() {});
+  };
+
+  window.checkUserMessageBadge = function() {
+    fetch('/api/user-messages/', { headers: { 'Accept': 'application/json' } })
+      .then(function(res) { return res.json(); })
+      .then(function(data) {
+        if (data.success) {
+          updateUnreadBadges(data.unread_count);
+        }
+      })
+      .catch(function() {});
+  };
+
+  // 页面加载完成后自检未读红点
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', window.checkUserMessageBadge);
+  } else {
+    window.checkUserMessageBadge();
+  }
+})();
+</script>

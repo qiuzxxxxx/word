@@ -53,6 +53,7 @@
       <div>
         <div style="font-weight: 700; font-size: var(--fs-lg); margin-bottom: 4px;"><i class="ph ph-hourglass-medium" style="color: var(--c-green);"></i> 继续上次背诵</div>
         <div class="text-sm text-secondary" id="resumeDesc"></div>
+        {% if learn_sync %}<div class="text-sm text-secondary" id="resumeSyncStatus" role="status"></div>{% endif %}
       </div>
       <div class="flex gap-2">
         <button type="button" class="btn btn-ghost" onclick="discardResume()"><i class="ph ph-x"></i> 丢弃</button>
@@ -74,6 +75,11 @@
         <div class="quick-icon"><i class="ph ph-arrows-clockwise"></i></div>
         <div class="quick-title">复习自选</div>
         <div class="quick-desc">{% if review_pick_count %}全部已学 <strong>{{ review_pick_count }}</strong> 词 · 查看记录/状态再练{% else %}还没有已学词，背过后可在这里筛选再练{% endif %}</div>
+      </a>
+      <a href="{% url 'words:daily_article' %}" class="quick-card">
+        <div class="quick-icon"><i class="ph ph-book-open-text"></i></div>
+        <div class="quick-title">今日文章</div>
+        <div class="quick-desc">{% if today_word_count %}今天已学 <strong>{{ today_word_count }}</strong> 词 · 读一篇嵌入这些词的考研难度文章{% else %}背完今天的词后，生成一篇考研难度文章检验成果{% endif %}</div>
       </a>
     </div>
   </div>
@@ -233,6 +239,8 @@
 {% endblock %}
 
 {% block extra_scripts %}
+{{ learn_sync|json_script:"learn-sync-config" }}
+{% if learn_sync %}<script src="{% static 'js/learn_resume.js' %}"></script>{% endif %}
 <script>
 const unitWordCounts = {
   {% for unit in units %}
@@ -442,13 +450,25 @@ async function deletePreset(btn) {
 
 // —— 断点续背：读取 localStorage 快照（由背诵页 persistResume 写入）——
 var RESUME_KEY = 'vocab-learn-resume';
+var syncConfig = JSON.parse(document.getElementById('learn-sync-config').textContent);
+var resumeSync = syncConfig ? new LearnResumeSync(syncConfig, '{% url "words:api_learn_resume" %}',
+  document.getElementById('resumeSyncStatus'), true) : null;
 var resumeData = null;
-try { resumeData = JSON.parse(window.vocabLocalStorage.getItem(RESUME_KEY) || 'null'); } catch (e) { resumeData = null; }
+if (resumeSync && resumeSync.pending) {
+  resumeData = resumeSync.state.local;
+  resumeSync.flush();
+} else if (syncConfig && syncConfig.revision) {
+  resumeData = syncConfig.snapshot ? { ...syncConfig.snapshot, ts: syncConfig.ts } : null;
+} else {
+  try { resumeData = JSON.parse(window.vocabLocalStorage.getItem(RESUME_KEY) || 'null'); } catch (e) {}
+}
 (function initResumeCard() {
-  if (!resumeData || !Array.isArray(resumeData.words) || !resumeData.words.length) return;
-  var total = resumeData.words.length;
-  var done = Math.min(parseInt(resumeData.index, 10) || 0, total);
-  if (done >= total) { try { window.vocabLocalStorage.removeItem(RESUME_KEY); } catch (e) {} resumeData = null; return; }
+  if (!resumeData) return;
+  var words = Array.isArray(resumeData.words) ? resumeData.words : [];
+  var total = resumeData.total || words.filter(function (word) { return !word.interleave_no; }).length;
+  if (!total) return;
+  var done = Math.min(resumeData.checkMode === 'gates' && resumeData.gateDoneIds
+    ? resumeData.gateDoneIds.length : (parseInt(resumeData.index, 10) || 0), total);
   var modeText = ({ sequential: '顺序', random: '乱序', cover_en: '遮英文', cover_zh: '遮中文' })[resumeData.mode] || '背诵';
   var checkText = ({ none: '纯背诵', spelling: '拼写检测', meaning: '释义默写', gates: '高效背诵' })[resumeData.checkMode] || '';
   var timeText = '';
@@ -464,8 +484,12 @@ try { resumeData = JSON.parse(window.vocabLocalStorage.getItem(RESUME_KEY) || 'n
 
 function resumeLearn() {
   if (!resumeData) return;
-  var url = '{% url "words:learn_session" %}?resume=1'
-    + '&mode=' + encodeURIComponent(resumeData.mode || 'sequential')
+  var url = '{% url "words:learn_session" %}?resume=1';
+  if (resumeSync) {
+    window.location.href = url;
+    return;
+  }
+  url += '&mode=' + encodeURIComponent(resumeData.mode || 'sequential')
     + '&check=' + encodeURIComponent(resumeData.checkMode || 'none')
     + '&count=' + resumeData.words.length;
   if (resumeData.checkMode === 'gates') {
@@ -474,7 +498,8 @@ function resumeLearn() {
   window.location.href = url;
 }
 
-function discardResume() {
+async function discardResume() {
+  if (resumeSync && !await resumeSync.save(null)) return;
   try { window.vocabLocalStorage.removeItem(RESUME_KEY); } catch (e) {}
   resumeData = null;
   var card = document.getElementById('resumeCard');

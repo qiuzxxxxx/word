@@ -1,0 +1,310 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}我的账号 - 驻留集{% endblock %}
+{% block page_title %}我的账号{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'css/account.css' %}?v=5">
+<style>
+  .cloud-hero {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap; padding: 20px; border-radius: 14px;
+    background: var(--c-surface); border: 1px solid var(--c-border); margin-bottom: 18px;
+    box-shadow: var(--shadow);
+    transition: box-shadow .24s cubic-bezier(.22, 1, .36, 1), transform .24s cubic-bezier(.22, 1, .36, 1);
+  }
+  .cloud-hero:hover { box-shadow: var(--shadow-md); }
+  .cloud-hero-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .cloud-avatar {
+    width: 56px; height: 56px; border-radius: 50%; overflow: hidden;
+    display: grid; place-items: center; background: var(--c-surface-2);
+    border: 2px solid var(--c-border); font-size: 2rem; color: var(--c-text-3); flex-shrink: 0;
+    transition: transform .22s cubic-bezier(.34, 1.56, .64, 1), border-color .2s ease;
+  }
+  .cloud-hero:hover .cloud-avatar { transform: scale(1.04); border-color: var(--c-red); }
+  .cloud-avatar img { width: 100%; height: 100%; object-fit: cover; }
+  .cloud-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .cloud-grid .card { transition: transform .24s cubic-bezier(.22, 1, .36, 1), box-shadow .24s ease; }
+  .cloud-grid .card:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+  .cloud-sync-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+  .cloud-kv { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px dashed var(--c-border-light); font-size: 0.9rem; }
+  .cloud-kv:last-child { border-bottom: none; }
+  .account-nickname { flex-basis: 100%; }
+  .account-nickname summary { cursor: pointer; width: fit-content; }
+  .account-nickname form { max-width: 360px; margin-top: 12px; }
+  .cloud-hero h2 { overflow-wrap: anywhere; }
+  #webAiSwitch:focus-visible + .slider { outline: 2px solid var(--c-primary); outline-offset: 3px; }
+  #webAiRefresh[hidden] { display: none; }
+</style>
+{% endblock %}
+
+{% block content %}
+{% if cloud_status.connected %}
+  <div class="cloud-hero">
+    <div class="cloud-hero-left">
+      <div class="cloud-avatar" aria-hidden="true">
+        {% if cloud_status.user.avatar_version %}
+        <img src="{% url 'words:api_desktop_cloud_avatar' %}" alt="" width="56" height="56"
+             onerror="this.hidden = true; this.nextElementSibling.hidden = false;">
+        {% endif %}
+        <i class="ph ph-user-circle"{% if cloud_status.user.avatar_version %} hidden{% endif %}></i>
+      </div>
+      <div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <h2 style="margin:0; font-size:1.25rem;">{{ cloud_status.user.nickname|default:cloud_status.user.username }}</h2>
+        </div>
+        <div class="text-sm text-secondary" style="margin-top:4px;">
+          登录用户名 {{ cloud_status.user.username }}{% if cloud_status.user.email %} · {{ cloud_status.user.email }}{% endif %}
+        </div>
+      </div>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <a class="btn btn-secondary btn-sm" href="{{ cloud_status.server_url }}/my/" target="_blank" rel="noopener">
+        <i class="ph ph-arrow-square-out"></i> 网页版
+      </a>
+      <button type="button" class="btn btn-danger btn-sm" id="cloudLogoutBtn" onclick="doCloudLogout()">
+        <i class="ph ph-sign-out"></i> 退出登录
+      </button>
+    </div>
+    <details class="account-nickname">
+      <summary>修改昵称</summary>
+      <form method="post" action="{% url 'words:api_desktop_cloud_nickname' %}" onsubmit="saveDesktopNickname(event)">
+        {% csrf_token %}
+        <label class="form-label" for="desktopNickname">昵称</label>
+        <input class="form-input" type="text" id="desktopNickname" name="nickname" maxlength="32"
+               value="{{ cloud_status.user.nickname|default:'' }}" aria-describedby="desktopNicknameHint">
+        <p class="text-sm text-secondary" id="desktopNicknameHint">最多 32 个字符，留空则显示用户名。</p>
+        <button class="btn btn-primary btn-sm" type="submit">保存昵称</button>
+        <p class="text-sm" id="desktopNicknameStatus" role="status"></p>
+      </form>
+    </details>
+  </div>
+
+  <div class="cloud-grid">
+    <div class="card">
+      <div class="card-header"><i class="ph ph-arrows-clockwise" style="color:var(--c-primary);"></i> 数据同步</div>
+      <p class="text-sm text-secondary" style="line-height:1.6;">
+        学习记录会在桌面版和网页版之间自动同步。两边的记录可能暂时不同，点击「立即同步」可检查更新。
+      </p>
+      <div class="cloud-kv">
+        <span class="text-secondary">同步状态</span>
+        <strong id="cloudSyncStateText">
+          {% if cloud_status.conflict %}两边都有改动，等待确认
+          {% elif cloud_status.dirty %}本地有 {{ cloud_status.dirty_count }} 项改动待上传
+          {% elif cloud_status.last_error %}同步未完成
+          {% else %}已同步{% endif %}
+        </strong>
+      </div>
+      <div class="cloud-kv">
+        <span class="text-secondary">最近同步时间</span>
+        <span id="cloudLastSyncAt">{{ last_sync_at|date:'Y-m-d H:i:s'|default:'暂无记录' }}</span>
+      </div>
+      {% if cloud_status.last_error %}
+      <div class="portal-notice portal-notice--error" style="margin-top:10px; font-size:0.85rem;">
+        <i class="ph ph-warning-circle"></i> {{ cloud_status.last_error }}
+      </div>
+      {% endif %}
+      <div class="cloud-sync-actions">
+        <button type="button" class="btn btn-primary btn-sm" onclick="triggerCloudSync('auto', this)">
+          <i class="ph ph-arrows-clockwise"></i> 立即同步
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="triggerCloudSync('pull', this)">
+          <i class="ph ph-download-simple"></i> 下载并替换本机记录
+        </button>
+      </div>
+    </div>
+
+    <div class="card" style="padding:16px;">
+      <div class="card-header"><i class="ph ph-brain"></i> 网页 AI 模型</div>
+      <p class="text-sm text-secondary" id="webAiHint">开启后可在 AI 模型列表选择网页模型。调用时，输入会经由账号服务器发送给该模型，API 密钥保留在服务器。</p>
+      <div class="cloud-sync-actions">
+        <label class="switch" style="align-self: center;">
+          <input type="checkbox" id="webAiSwitch" aria-label="使用网页 AI 模型" aria-describedby="webAiHint"
+                 {% if cloud_status.use_web_models %}checked{% endif %} onchange="setWebAi(this.checked)">
+          <span class="slider"></span>
+        </label>
+        <button type="button" id="webAiRefresh" class="btn btn-secondary btn-sm"
+                {% if not cloud_status.use_web_models %}hidden{% endif %} onclick="setWebAi(true)">
+          <i class="ph ph-arrows-clockwise"></i> 刷新模型
+        </button>
+      </div>
+    </div>
+  </div>
+{% else %}
+  <div class="card" style="max-width: 520px; margin: 16px auto;">
+    <div class="card-header"><i class="ph ph-user-circle" style="color: var(--c-primary);"></i> 登录账号</div>
+    <p class="text-sm text-secondary" style="line-height:1.65; margin-bottom:14px;">
+      使用网页版账号登录，同步学习进度、笔记和背诵记录。
+    </p>
+
+    <form id="cloudLoginForm" onsubmit="submitCloudLogin(event)">
+      <div class="form-group">
+        <label class="form-label" for="clServerMode">服务器</label>
+        <select id="clServerMode" class="form-input" onchange="changeCloudServerMode()" aria-describedby="clServerHint">
+          <option value="official">官网（普通用户默认）</option>
+          <option value="developer">自定义服务器（开发者）</option>
+        </select>
+        <p id="clServerHint" class="text-sm text-secondary">普通用户请选择默认官网 <code>{{ default_server_url }}</code>。开发者使用自定义地址前，请自行核验服务器归属和地址，只使用该服务器的测试账号。</p>
+        <div id="clDeveloperServer" class="hidden">
+          <label class="form-label" for="clServerUrl">开发服务器地址</label>
+          <input type="url" id="clServerUrl" class="form-input" placeholder="http://127.0.0.1:8000" disabled>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="clUsername">用户名或邮箱</label>
+        <input type="text" id="clUsername" class="form-input" placeholder="输入网页端用户名或绑定邮箱" autocomplete="username" required autofocus>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="clPassword">密码</label>
+        <input type="password" id="clPassword" class="form-input" placeholder="输入登录密码" autocomplete="current-password" required>
+      </div>
+      <div id="clErrorBox" class="portal-notice portal-notice--error hidden" style="margin-bottom:12px;"></div>
+      <button type="submit" id="clSubmitBtn" class="btn btn-primary" style="width:100%;">
+        <i class="ph ph-sign-in"></i> 登录
+      </button>
+    </form>
+
+    <div class="flex justify-between items-center text-sm" style="margin-top:14px; padding-top:12px; border-top:1px solid var(--c-border-light);">
+      <a href="javascript:void(0)" onclick="openServerPath('/register/')"><i class="ph ph-user-plus"></i> 还没有账号？前往注册</a>
+      <a href="javascript:void(0)" onclick="openServerPath('/password-reset/')"><i class="ph ph-key"></i> 忘记密码？</a>
+    </div>
+  </div>
+{% endif %}
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+function openServerPath(path) {
+  window.open('{{ default_server_url|escapejs }}' + path, '_blank');
+}
+
+function changeCloudServerMode() {
+  var developer = document.getElementById('clServerMode').value === 'developer';
+  var url = document.getElementById('clServerUrl');
+  document.getElementById('clDeveloperServer').classList.toggle('hidden', !developer);
+  url.disabled = !developer;
+  url.required = developer;
+  var password = document.getElementById('clPassword');
+  password.value = '';
+  password.autocomplete = developer ? 'new-password' : 'current-password';
+}
+
+async function submitCloudLogin(e) {
+  e.preventDefault();
+  var btn = document.getElementById('clSubmitBtn');
+  var errBox = document.getElementById('clErrorBox');
+  errBox.classList.add('hidden');
+  btn.disabled = true;
+  btn.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i> 正在登录…';
+  try {
+    var res = await VOCAB_API.post('/api/desktop-cloud/login/', {
+      server_mode: document.getElementById('clServerMode').value,
+      server_url: document.getElementById('clServerUrl').value.trim(),
+      username: document.getElementById('clUsername').value.trim(),
+      password: document.getElementById('clPassword').value
+    });
+    if (res && res.success) {
+      showToast('登录成功', 'success');
+      setTimeout(function () { window.location.href = '{% url "words:dashboard" %}'; }, 500);
+    } else {
+      errBox.textContent = (res && res.error) || '登录失败';
+      errBox.classList.remove('hidden');
+    }
+  } catch (err) {
+    errBox.textContent = (err && err.error) || '请求失败，请检查服务器地址和网络';
+    errBox.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="ph ph-sign-in"></i> 登录';
+  }
+}
+
+async function doCloudLogout() {
+  if (!await appConfirm('退出后将返回本机使用模式。确定退出登录吗？')) return;
+  try {
+    var res = await VOCAB_API.post('/api/desktop-cloud/logout/', {});
+    if (!res || !res.success) {
+      showToast((res && res.error) || '退出失败，请重试', 'error');
+      return;
+    }
+    showToast('已退出登录', 'success');
+    setTimeout(function () { window.location.reload(); }, 400);
+  } catch (e) {
+    showToast('退出失败，请重试', 'error');
+  }
+}
+
+async function saveDesktopNickname(event) {
+  event.preventDefault();
+  var form = event.currentTarget;
+  var button = form.querySelector('button[type="submit"]');
+  var status = document.getElementById('desktopNicknameStatus');
+  button.disabled = true;
+  status.textContent = '正在保存…';
+  try {
+    var res = await VOCAB_API.post('/api/desktop-cloud/nickname/', {
+      nickname: form.elements.nickname.value.trim()
+    });
+    if (!res || !res.success) {
+      status.textContent = (res && res.error) || '保存失败，请重试。';
+      return;
+    }
+    window.location.reload();
+  } catch (err) {
+    status.textContent = '无法连接服务器，请稍后重试。';
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function setWebAi(enabled) {
+  var toggle = document.getElementById('webAiSwitch');
+  var refresh = document.getElementById('webAiRefresh');
+  var previous = !refresh.hidden;
+  toggle.disabled = true;
+  refresh.disabled = true;
+  try {
+    var res = await VOCAB_API.post('/api/desktop-cloud/ai/', { enabled: enabled });
+    if (!res || !res.success) {
+      throw new Error((res && res.error) || '网页模型设置失败');
+    }
+    toggle.checked = res.enabled;
+    refresh.hidden = !res.enabled;
+    showToast(res.enabled
+      ? (res.model_count ? '已加载 ' + res.model_count + ' 个网页模型' : '网页账号暂无可用模型')
+      : '已关闭网页 AI 模型', 'success');
+  } catch (err) {
+    toggle.checked = previous;
+    showToast((err && (err.error || err.message)) || '网页模型设置失败', 'error');
+  } finally {
+    toggle.disabled = false;
+    refresh.disabled = false;
+  }
+}
+
+async function triggerCloudSync(strategy, btn) {
+  if (strategy === 'pull' && !await appConfirm('要用网页版记录替换本机记录吗？如果有待上传的改动，程序会先备份。')) return;
+  var old = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i> 同步中…';
+  }
+  try {
+    var res = await VOCAB_API.post('/api/desktop-cloud/sync/', { strategy: strategy });
+    if (res && res.success) {
+      showToast(res.message || '同步完成', 'success');
+      setTimeout(function () { window.location.reload(); }, 600);
+    } else {
+      showToast((res && res.error) || '同步失败', 'error');
+    }
+  } catch (err) {
+    showToast((err && err.error) || '同步失败，请检查网络', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = old;
+    }
+  }
+}
+</script>
+{% endblock %}

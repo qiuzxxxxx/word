@@ -1,8 +1,13 @@
 from django.conf import settings
 from django.urls import path
 from . import views
+from .achievement_views import api_achievements
+from .achievements import award_after
+from .sense_review import sense_review
 
 app_name = 'words'
+
+STUDY_MILESTONES = ('streak_days', 'words_mastered', 'accuracy_percent', 'accuracy_perfect')
 
 urlpatterns = [
     # Page routes
@@ -13,10 +18,13 @@ urlpatterns = [
     path('words/<int:word_id>/', views.word_detail, name='word_detail'),
     path('learn/', views.learn_start, name='learn_start'),
     path('learn/daily/', views.daily_pick_page, name='daily_pick'),
+    path('learn/article/', views.daily_article_page, name='daily_article'),
+    path('api/daily-article/generate/', views.api_daily_article_generate, name='api_daily_article_generate'),
     path('learn/today/', views.today_words, name='today_words'),
     path('learn/session/', views.learn_session, name='learn_session'),
     path('review/', views.review_start, name='review_start'),
     path('review/session/', views.review_session, name='review_session'),
+    path('review/senses/', sense_review, name='sense_review'),
     path('stats/', views.statistics, name='statistics'),
     path('plan/', views.study_plan, name='study_plan'),
     path('plan/create/', views.plan_create, name='plan_create'),
@@ -28,9 +36,9 @@ urlpatterns = [
     # 待复核队列（HANDOVER 第八节相位 3）：AI 不可用期间的判定暂存与补判/人工改判
     path('pending-reviews/', views.pending_reviews_page, name='pending_reviews'),
     path('api/pending-judgments/', views.api_pending_judgments, name='api_pending_judgments'),
-    path('api/pending-judgments/rejudge-all/', views.api_pending_judgment_rejudge_all, name='api_pending_judgment_rejudge_all'),
-    path('api/pending-judgments/<int:pj_id>/rejudge/', views.api_pending_judgment_rejudge, name='api_pending_judgment_rejudge'),
-    path('api/pending-judgments/<int:pj_id>/manual/', views.api_pending_judgment_manual, name='api_pending_judgment_manual'),
+    path('api/pending-judgments/rejudge-all/', award_after(views.api_pending_judgment_rejudge_all, *STUDY_MILESTONES), name='api_pending_judgment_rejudge_all'),
+    path('api/pending-judgments/<int:pj_id>/rejudge/', award_after(views.api_pending_judgment_rejudge, *STUDY_MILESTONES), name='api_pending_judgment_rejudge'),
+    path('api/pending-judgments/<int:pj_id>/manual/', award_after(views.api_pending_judgment_manual, *STUDY_MILESTONES), name='api_pending_judgment_manual'),
     path('exam/', views.exam, name='exam'),
     path('ai-chat/', views.ai_chat_page, name='ai_chat_page'),
     path('workshop/', views.exam_workshop, name='exam_workshop'),
@@ -55,19 +63,19 @@ urlpatterns = [
     # API routes
     path('api/words/', views.api_words, name='api_words'),
     path('api/words/<int:word_id>/', views.api_word_detail, name='api_word_detail'),
-    path('api/mark/skip/<int:word_id>/', views.api_mark_skip, name='api_mark_skip'),
+    path('api/mark/skip/<int:word_id>/', award_after(views.api_mark_skip, 'words_mastered'), name='api_mark_skip'),
     path('api/mark/unskip/<int:word_id>/', views.api_mark_unskip, name='api_mark_unskip'),
-    path('api/mark/<str:action>/<int:word_id>/', views.api_mark_word, name='api_mark_word'),
-    path('api/spelling-check/<int:word_id>/', views.api_spelling_check, name='api_spelling_check'),
-    path('api/meaning-check/<int:word_id>/', views.api_meaning_check, name='api_meaning_check'),
-    path('api/toggle/<int:word_id>/', views.api_toggle_mastery, name='api_toggle_mastery'),
+    path('api/mark/<str:action>/<int:word_id>/', award_after(views.api_mark_word, *STUDY_MILESTONES), name='api_mark_word'),
+    path('api/spelling-check/<int:word_id>/', award_after(views.api_spelling_check, *STUDY_MILESTONES), name='api_spelling_check'),
+    path('api/meaning-check/<int:word_id>/', award_after(views.api_meaning_check, *STUDY_MILESTONES), name='api_meaning_check'),
+    path('api/toggle/<int:word_id>/', award_after(views.api_toggle_mastery, *STUDY_MILESTONES), name='api_toggle_mastery'),
     path('api/today/', views.api_today, name='api_today'),
     path('api/progress/reset/', views.api_reset_progress, name='api_reset_progress'),
     path('api/plan/create/', views.api_plan_create, name='api_plan_create'),
     path('api/plan/update/<int:plan_id>/', views.api_plan_update, name='api_plan_update'),
     path('api/stats/<str:period>/', views.api_stats, name='api_stats'),
     path('api/learning-report/', views.api_learning_report, name='api_learning_report'),
-    path('api/study-duration/', views.api_study_duration, name='api_study_duration'),
+    path('api/study-duration/', award_after(views.api_study_duration, 'study_minutes'), name='api_study_duration'),
     path('api/export/pdf/', views.api_export_pdf, name='api_export_pdf'),
     path('api/backup/', views.api_backup, name='api_backup'),
     path('api/privacy/agree/', views.api_privacy_agree, name='api_privacy_agree'),
@@ -79,7 +87,10 @@ urlpatterns = [
     path('api/word/<int:word_id>/quick-memory/generate/', views.api_quick_memory_generate, name='api_quick_memory_generate'),
     path('api/favorite/<int:word_id>/', views.api_favorite, name='api_favorite'),
     path('api/learn-words/', views.api_learn_words, name='api_learn_words'),
+    path('api/learn-resume/', views.api_learn_resume, name='api_learn_resume'),
+    path('api/review-resume/', views.api_learn_resume, {'session': 'review'}, name='api_review_resume'),
     path('api/daily-picks/toggle/', views.api_daily_pick_toggle, name='api_daily_pick_toggle'),
+    path('api/daily-picks/batch/', views.api_daily_pick_batch, name='api_daily_pick_batch'),
     path('api/daily-picks/clear/', views.api_daily_pick_clear, name='api_daily_pick_clear'),
     path('api/daily-picks/random/', views.api_daily_pick_random, name='api_daily_pick_random'),
     path('api/pick-records/create/', views.api_pick_record_create, name='api_pick_record_create'),
@@ -128,7 +139,13 @@ urlpatterns = [
     path('api/ai/review/', views.api_ai_review, name='api_ai_review'),
     path('api/ai/export-pdf/', views.api_ai_export_pdf, name='api_ai_export_pdf'),
     path('api/ai/test/', views.api_ai_test, name='api_ai_test'),
+    path('api/ai/discover-models/', views.api_ai_discover_models, name='api_ai_discover_models'),
     path('api/ai-models/', views.api_ai_models, name='api_ai_models'),
+    path('api/token-grant/apply/', views.api_token_grant_apply, name='api_token_grant_apply'),
+    path('api/token-grant/cancel/', views.api_token_grant_cancel, name='api_token_grant_cancel'),
+    path('api/user-messages/', views.api_user_messages, name='api_user_messages'),
+    path('api/user-messages/read/', views.api_user_messages_read, name='api_user_messages_read'),
+    path('api/user-messages/post/', views.api_user_messages_post, name='api_user_messages_post'),
     path('api/assistant/', views.api_assistant, name='api_assistant'),
     path('api/assistant/model/', views.api_assistant_model, name='api_assistant_model'),
     path('api/ai/chat/', views.api_ai_chat, name='api_ai_chat'),
@@ -137,7 +154,7 @@ urlpatterns = [
     path('api/exam/words/', views.api_exam_words, name='api_exam_words'),
     path('api/exam/judge-meaning/', views.api_exam_judge_meaning, name='api_exam_judge_meaning'),
     path('api/exam/judgments/', views.api_exam_judgments, name='api_exam_judgments'),
-    path('api/exam/submit/', views.api_exam_submit, name='api_exam_submit'),
+    path('api/exam/submit/', award_after(views.api_exam_submit, *STUDY_MILESTONES), name='api_exam_submit'),
     path('api/exam/workshop-data/', views.api_exam_workshop_data, name='api_exam_workshop_data'),
     path('api/exam/generate-essay/', views.api_exam_generate_essay, name='api_exam_generate_essay'),
     path('api/exam/grade/', views.api_exam_grade, name='api_exam_grade'),
@@ -159,10 +176,12 @@ urlpatterns = [
     path('api/ai-cost-stats/', views.api_ai_cost_stats, name='api_ai_cost_stats'),
     path('api/export-my-data/', views.api_export_my_data, name='api_export_my_data'),
     path('api/error-patterns/ai-analysis/', views.api_error_patterns_ai_analysis, name='api_error_patterns_ai_analysis'),
-    path('api/achievements/', views.api_achievements, name='api_achievements'),
+    path('api/achievements/', api_achievements, name='api_achievements'),
 ]
 
 if not getattr(settings, 'SERVER_MODE', False):
+    from . import desktop_views
+
     urlpatterns += [
         path('api/backup/prepare/', views.api_backup_prepare, name='api_backup_prepare'),
         path('api/backup/dir/', views.api_backup_dir, name='api_backup_dir'),
@@ -172,4 +191,13 @@ if not getattr(settings, 'SERVER_MODE', False):
         path('api/update/download/cancel/', views.api_update_download_cancel, name='api_update_download_cancel'),
         path('api/update/result/', views.api_update_result, name='api_update_result'),
         path('api/update/result/ack/', views.api_update_result_ack, name='api_update_result_ack'),
+        # 云端账号和学习数据同步（桌面端专属）
+        path('account/', desktop_views.desktop_cloud_account_page, name='desktop_cloud_account'),
+        path('api/desktop-cloud/avatar.webp', desktop_views.api_desktop_cloud_avatar, name='api_desktop_cloud_avatar'),
+        path('api/desktop-cloud/status/', desktop_views.api_desktop_cloud_status, name='api_desktop_cloud_status'),
+        path('api/desktop-cloud/login/', desktop_views.api_desktop_cloud_login, name='api_desktop_cloud_login'),
+        path('api/desktop-cloud/logout/', desktop_views.api_desktop_cloud_logout, name='api_desktop_cloud_logout'),
+        path('api/desktop-cloud/sync/', desktop_views.api_desktop_cloud_sync, name='api_desktop_cloud_sync'),
+        path('api/desktop-cloud/ai/', desktop_views.api_desktop_cloud_ai, name='api_desktop_cloud_ai'),
+        path('api/desktop-cloud/nickname/', desktop_views.api_desktop_cloud_nickname, name='api_desktop_cloud_nickname'),
     ]

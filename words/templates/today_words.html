@@ -68,8 +68,9 @@
 <div class="card" style="margin-bottom: 16px;">
   <div class="card-header"><i class="ph ph-arrows-clockwise" style="color: var(--c-green);"></i> 复习自选 · 查看记录与状态</div>
   <p class="text-secondary text-sm" style="margin: 0;">
-    这里列出全部已学过的词（共 <strong>{{ word_count }}</strong> 词），可查看背诵记录与状态，按「会 / 不会」筛选后勾选再练一轮：<strong>只作临时自测，不会改变掌握状态、复习排期和打卡统计</strong>。
+    共 <strong>{{ word_count }}</strong> 个已学单词。可按「会 / 不会」筛选后勾选重练。自测时点「不会」，词库会立即更新状态并安排次日复习。
   </p>
+  <a href="{% url 'words:daily_article' %}" class="btn btn-secondary btn-sm" style="margin-top: 10px;"><i class="ph ph-book-open-text"></i> 读今日文章（用今天背的词生成）</a>
 </div>
 
 {% if word_count > 0 %}

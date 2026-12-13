@@ -98,6 +98,8 @@ def _latest_release_from_atom(attempts=(3, 4, 5)):
 def api_check_update(request):
     """检查是否有新版本：优先读 github.com 的 Releases Atom 订阅源，
     失败时回退官方 Release API。两者都不可达时友好返回，不抛错。"""
+    if getattr(settings, 'FROZEN', False):
+        return JsonResponse({'success': False, 'error': '请在浏览器中查看更新'}, status=403)
     current = settings.APP_VERSION
     cur_tuple = _parse_version(current)
 
@@ -250,6 +252,8 @@ def _download_update_worker(tag):
 @require_http_methods(['POST'])
 def api_update_download(request):
     """开始下载指定版本的新 EXE（POST-only，下载在后台线程）"""
+    if getattr(settings, 'FROZEN', False):
+        return JsonResponse({'success': False, 'error': '请在浏览器中下载更新'}, status=403)
     import updater as updater_core
     try:
         payload = json.loads(request.body.decode('utf-8') or '{}')

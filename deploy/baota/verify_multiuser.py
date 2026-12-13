@@ -23,6 +23,7 @@ def verify():
     from django.contrib.auth import get_user_model
     from django.core.management import call_command
     from django.db import connections
+    from django.db.migrations.executor import MigrationExecutor
     from django.test import Client
 
     from accounts.auth import COOKIE
@@ -32,11 +33,15 @@ def verify():
     from words.models import AIModel, Note, Unit, UserSettings, Word
 
     call_command('migrate', 'auth', verbosity=0)
-    call_command('migrate', 'words', '0063', verbosity=0)
+    legacy_migration = ('words', '0063_init_achievements')
+    call_command('migrate', *legacy_migration, verbosity=0)
+    legacy_apps = MigrationExecutor(connections['default']).loader.project_state([legacy_migration]).apps
     owner = get_user_model().objects.create_user(settings.OWNER_USERNAME, password=PASSWORD)
-    UserSettings.objects.create(privacy_agreed_version=settings.PRIVACY_VERSION, privacy_agreed_hash='a' * 64)
-    unit = Unit.objects.create(number=99, name='Legacy owner words')
-    Word.objects.create(word='legacy-owner-word', unit=unit)
+    legacy_apps.get_model('words', 'UserSettings').objects.create(
+        privacy_agreed_version=settings.PRIVACY_VERSION, privacy_agreed_hash='a' * 64,
+    )
+    unit = legacy_apps.get_model('words', 'Unit').objects.create(number=99, name='Legacy owner words')
+    legacy_apps.get_model('words', 'Word').objects.create(word='legacy-owner-word', unit=unit)
     call_command('migrate', verbosity=0)
     call_command('check', deploy=True, fail_level='WARNING')
     call_command('prepare_learning', stdout=io.StringIO())
@@ -126,7 +131,7 @@ def verify():
         assert post(first, '/register/', signup).status_code == 302
 
     assert post(supervisor, '/control/users/', {'username': 'cs', 'email': 'cs@example.com',
-                                                'password': PASSWORD}).status_code == 302
+                                                'password': PASSWORD, 'is_active': 'on'}).status_code == 302
     control_resp = supervisor.get('/control/?page_size=10')
     assert control_resp.status_code == 200
     assert b'control-pagination-bar' in control_resp.content
@@ -242,7 +247,7 @@ def verify():
     login(second, 'cs')
     new_password = '654321'
     assert post(supervisor, f'/control/users/{cs.pk}/', {'username': 'cs', 'email': 'cs@example.com',
-                                                         'password': new_password}).status_code == 302
+                                                         'password': new_password, 'is_active': 'on'}).status_code == 302
     assert second.get('/api/settings/').status_code == 401
     login(second, 'cs', status=200)
     login(second, 'cs', password=new_password)

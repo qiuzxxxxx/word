@@ -1,0 +1,22 @@
+{% extends 'account_base.html' %}
+{% block title %}头像设置 · 驻留集{% endblock %}
+{% block account_back %}
+<a class="account-back" href="{% url 'account_profile' %}"><i class="ph ph-arrow-left" aria-hidden="true"></i>返回我的</a>
+{% endblock %}
+{% block account_content %}
+<section class="account-panel account-panel--form account-avatar-edit" aria-labelledby="account-avatar-title">
+  <h1 id="account-avatar-title">头像设置</h1>
+  {% include 'partials/account_avatar.html' with avatar_account_id=request.user.pk %}
+  <form class="account-form" method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {% include 'partials/account_field.html' with field=form.image %}
+    <p class="account-muted">参加排行榜期间，站内登录用户可以看到你的头像。</p>
+    <div class="account-actions">
+      <button class="btn btn-primary" type="submit">保存头像</button>
+      {% if avatar_version %}
+      <button class="btn btn-secondary" type="submit" name="action" value="remove" formnovalidate>移除头像</button>
+      {% endif %}
+    </div>
+  </form>
+</section>
+{% endblock %}

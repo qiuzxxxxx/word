@@ -5,6 +5,19 @@ function initFontSize() {
   document.documentElement.setAttribute('data-font-size', size);
 }
 
+function handleStudySpace(event, answerInput, action) {
+  if (event.code !== 'Space' && event.key !== ' ' && event.key !== 'Spacebar') return false;
+  if (!action || event.defaultPrevented || event.isComposing || event.key === 'Process' || event.keyCode === 229 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return true;
+  var target = event.target;
+  if (target instanceof Element && (target.isContentEditable ||
+      target.closest('textarea, select, [role="dialog"][aria-modal="true"]') ||
+      (target.tagName === 'INPUT' && (target !== answerInput || target.value !== '')))) return true;
+  event.preventDefault();
+  if (!event.repeat) action();
+  return true;
+}
+
 // ===== 全局自定义弹窗（替代系统原生黑框 alert/confirm，居中且跟随主题）=====
 var AppDialog = (function () {
   var CSS = ''
@@ -189,42 +202,48 @@ var VOCAB_API = {
       data.status = response.status;
       if (!data.error) data.error = '请求失败（HTTP ' + response.status + '）';
     }
+    if (response.ok && response.headers.get('X-Vocab-Achievements')) window.VocabAchievements?.check();
     return data;
+  },
+  getCsrf: function () {
+    var csrf = document.querySelector('[name=csrfmiddlewaretoken]');
+    if (csrf && csrf.value) return csrf.value;
+    var match = document.cookie.match(/csrftoken=([^;]+)/);
+    return match ? match[1] : '';
   },
   get: async function (url) {
     var r = await fetch(url);
     return VOCAB_API.parseResponse(r);
   },
-  post: async function (url, data) {
+  post: async function (url, data, options = {}) {
     data = data || {};
-    var csrf = document.querySelector('[name=csrfmiddlewaretoken]');
     var r = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-CSRFToken': csrf ? csrf.value : '',
+        'X-CSRFToken': VOCAB_API.getCsrf(),
       },
       body: JSON.stringify(data),
+      keepalive: options.keepalive === true,
     });
     return VOCAB_API.parseResponse(r);
   },
   del: async function (url, data) {
+    var token = VOCAB_API.getCsrf();
     if (data) {
-      var csrf = document.querySelector('[name=csrfmiddlewaretoken]');
       var r = await fetch(url, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
-          'X-CSRFToken': csrf ? csrf.value : '',
+          'X-CSRFToken': token,
         },
         body: JSON.stringify(data),
       });
       return VOCAB_API.parseResponse(r);
     }
-    var csrf = document.querySelector('[name=csrfmiddlewaretoken]');
     var r = await fetch(url, {
       method: 'DELETE',
-      headers: { 'X-CSRFToken': csrf ? csrf.value : '' },
+      headers: { 'X-CSRFToken': token },
     });
     return VOCAB_API.parseResponse(r);
   },
@@ -343,6 +362,7 @@ window.VocabStudyTimer = (function () {
       });
     }).then(function (response) {
       if (!response.ok) throw new Error('学习时长上报失败');
+      if (response.headers.get('X-Vocab-Achievements')) window.VocabAchievements?.check();
       return response.json();
     }).then(function (data) {
       if (!data || data.success !== true) throw new Error('学习时长上报未确认');
@@ -491,7 +511,83 @@ function refreshPage(btn) {
   go();
 }
 
+// ===== Stat Count-Up & UI Motion Helpers =====
+window.VocabUI = (function () {
+  function reducedMotion() {
+    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  function retriggerAnim(el, className) {
+    if (!el || !className || reducedMotion()) return;
+    el.classList.remove(className);
+    void el.offsetWidth;
+    el.classList.add(className);
+  }
+
+  function countUp(el, targetValue, options) {
+    if (!el) return;
+    options = options || {};
+    var suffix = options.suffix || '';
+    var decimals = Number.isFinite(options.decimals) ? options.decimals : 0;
+    var num = Number(targetValue);
+    if (!Number.isFinite(num)) {
+      el.textContent = String(targetValue) + suffix;
+      return;
+    }
+    var finalStr = (decimals > 0 ? num.toFixed(decimals) : String(Math.round(num))) + suffix;
+    if (reducedMotion() || num <= 0 || typeof requestAnimationFrame !== 'function') {
+      el.textContent = finalStr;
+      return;
+    }
+    var duration = options.duration || 400;
+    var start = null;
+    function step(ts) {
+      if (!start) start = ts;
+      var t = Math.min(1, (ts - start) / duration);
+      var eased = 1 - Math.pow(1 - t, 3);
+      var cur = num * eased;
+      el.textContent = (decimals > 0 ? cur.toFixed(decimals) : String(Math.round(cur))) + suffix;
+      if (t < 1) requestAnimationFrame(step);
+      else el.textContent = finalStr;
+    }
+    requestAnimationFrame(step);
+  }
+
+  return { countUp: countUp, retriggerAnim: retriggerAnim };
+})();
+
+// 页面初次渲染时为整数指标做轻快数字递增动画，不改子节点（如 <span class="unit">）
+function initStatCountUp() {
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  var els = document.querySelectorAll('.stat-value, .heatmap-stat-value');
+  if (!els.length || typeof requestAnimationFrame !== 'function') return;
+  els.forEach(function (el) {
+    if (el.id === 'todayDuration' || el.dataset.noCountup) return;
+    var node = el.firstChild;
+    if (!node || node.nodeType !== 3) return;
+    var raw = node.nodeValue || '';
+    var match = raw.match(/^(\s*)(\d+)(\s*)$/);
+    if (!match) return;
+    var target = parseInt(match[2], 10);
+    if (!Number.isFinite(target) || target <= 0 || target > 1000000) return;
+    var prefix = match[1], suffix = match[3];
+    var duration = 420;
+    var start = null;
+    node.nodeValue = prefix + '0' + suffix;
+    function step(ts) {
+      if (!start) start = ts;
+      var t = Math.min(1, (ts - start) / duration);
+      var eased = 1 - Math.pow(1 - t, 3);
+      node.nodeValue = prefix + Math.round(target * eased) + suffix;
+      if (t < 1) requestAnimationFrame(step);
+      else node.nodeValue = raw;
+    }
+    requestAnimationFrame(step);
+  });
+}
+
 // ===== Init =====
 document.addEventListener('DOMContentLoaded', function () {
   initFontSize();
+  initStatCountUp();
 });

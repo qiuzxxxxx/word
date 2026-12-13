@@ -8,8 +8,10 @@ import threading
 import time
 import difflib
 import hashlib
+import http.client
 import urllib.request
 import urllib.error
+from urllib.parse import urlsplit
 import base64
 import math
 import socket
@@ -19,6 +21,7 @@ from datetime import date, timedelta, datetime
 from html import unescape
 from io import BytesIO
 from pathlib import Path
+from uuid import uuid4
 
 from django.conf import settings
 from django.core.paginator import Paginator
@@ -33,6 +36,7 @@ from django.db import IntegrityError
 from django.views.decorators.http import require_http_methods
 
 from ..secret_vault import VaultError, decrypt as decrypt_secret, encrypt as encrypt_secret
+from ..learn_resume import api_learn_resume, resume_context
 from accounts.workspaces import learning_db, user_workspace
 
 _server_import_ai_slot = threading.BoundedSemaphore(1)
@@ -49,13 +53,13 @@ from ..models import (Unit, Word, StudyProgress, StudyPlan,
                      Cet6TranslationPassage, Cet6TranslationPractice,
                      GeneratedCet6Paper, GeneratedCet6Question,
                      PosLearningAttempt, PosLessonCache, WordFamily, WordFamilyMember,
-                     WordFormationPattern, WordRelation, KnowledgeFeedback)
+                     WordFormationPattern, WordRelation, KnowledgeFeedback, DailyArticle)
 from ..ai_prompts import (
     quick_memory_prompt, ASSISTANT_SYSTEM_PROMPT, assistant_word_context,
     pos_grouping_prompt, examples_prompt, phonetics_prompt,
     RECOGNIZE_JSON_SCHEMA, RECOGNIZE_COMMON_RULES,
     recognize_image_prompt, recognize_text_prompt, recognize_file_prompt,
-    ai_review_prompt, weekly_report_prompt,
+    ai_review_prompt, weekly_report_prompt, daily_article_prompt,
     pos_lesson_prompt, pos_open_grade_prompt, word_family_candidate_prompt,
     POS_LESSON_PROMPT_VERSION,
 )
@@ -109,18 +113,80 @@ def update_daily_checkin():
     return auto_checked
 
 def get_streak():
-    """计算连续打卡天数"""
+    """计算连续打卡天数（单次区间查询替代逐天循环）"""
     today = timezone.localdate()
+    checked_dates = set(
+        DailyCheckIn.objects.filter(
+            date__gte=today - timedelta(days=364),
+            date__lte=today,
+            is_checked=True,
+        ).values_list('date', flat=True)
+    )
     streak = 0
-    for i in range(365):
-        d = today - timedelta(days=i)
-        if DailyCheckIn.objects.filter(date=d, is_checked=True).exists():
-            streak += 1
-        else:
-            break
+    while streak < 365 and (today - timedelta(days=streak)) in checked_dates:
+        streak += 1
     return streak
 
 # ─── 页面视图 ───────────────────────────────────────────────
+
+def _confusion_pair(word, previous):
+    """用两个实际学过的词的双语例句做语境辨析。"""
+    candidate = previous.strip()
+    if (not candidate or len(candidate) > 100 or candidate.casefold() == word.word.casefold()
+            or not word.example_zh.strip() or not word.example_en.strip()):
+        return None
+    other = Word.objects.filter(
+        word__iexact=candidate, progress__is_excluded=False,
+    ).exclude(progress__status='new').order_by('pk').first()
+    if not other or not other.example_zh.strip() or not other.example_en.strip():
+        return None
+    if (word.example_zh.strip() == other.example_zh.strip()
+            or word.example_en.strip().casefold() == other.example_en.strip().casefold()):
+        return None
+    sentences = [word, other]
+    random.shuffle(sentences)
+    return {'choices': sorted([word.word, other.word]), 'sentences': sentences}
+
+
+def _overnight_recall(today):
+    """取昨天最后答错的三个不同词，按当时的默写方向出题。"""
+    midnight = datetime.combine(today, datetime.min.time())
+    yesterday = timezone.make_aware(midnight - timedelta(days=1))
+    records = StudyRecord.objects.filter(
+        created_at__gte=yesterday, created_at__lt=timezone.make_aware(midnight),
+        source__in=('learn', 'review', 'favorite'),
+        action__in=('spelling_wrong', 'meaning_wrong'),
+    ).exclude(word__progress__is_excluded=True).select_related('word').order_by('-created_at', '-pk')
+
+    cards = []
+    seen = set()
+    for record in records.iterator(chunk_size=32):
+        if record.word_id in seen:
+            continue
+        seen.add(record.word_id)
+        word = record.word
+        try:
+            meaning = word.meanings_display()
+        except TypeError:
+            # 老词库可能存有非字符串释义，跳过无法出题的词。
+            continue
+        if not meaning.strip():
+            continue
+        spelling = record.action == 'spelling_wrong'
+        detail = record.error_detail if isinstance(record.error_detail, dict) else {}
+        previous = detail.get('user_answer')
+        previous = previous if isinstance(previous, str) else ''
+        cards.append({
+            'direction': '回想拼写' if spelling else '回想释义',
+            'prompt': meaning if spelling else word.word,
+            'answer': word.word if spelling else meaning,
+            'previous': previous,
+            'pair': _confusion_pair(word, previous) if spelling else None,
+        })
+        if len(cards) == 3:
+            break
+    return cards
+
 
 def dashboard(request):
     today = timezone.localdate()
@@ -132,11 +198,28 @@ def dashboard(request):
     today_review = StudyProgress.objects.filter(
         last_review__date=today, review_count__gt=0
     ).exclude(learned_date=today).count()
-    total_words = Word.objects.count()
-    mastered_words = StudyProgress.objects.filter(status='mastered').count()
-    recitation_rank = get_recitation_level(mastered_words)
-    # also count learning+reviewing
-    learning_words = StudyProgress.objects.exclude(status='new').exclude(status='mastered').count()
+
+    # 合并词库与进度分类统计为 2 次 GROUP BY 聚合查询
+    word_cat_counts = {
+        row['category']: row['cnt']
+        for row in Word.objects.values('category').annotate(cnt=Count('id'))
+    }
+    total_words = sum(word_cat_counts.values())
+
+    mastered_words = 0
+    learning_words = 0
+    cat_mastered = {}
+    for row in StudyProgress.objects.values('status', 'word__category').annotate(cnt=Count('id')):
+        st = row['status']
+        cnt = row['cnt']
+        cat = row['word__category']
+        if st == 'mastered':
+            mastered_words += cnt
+            cat_mastered[cat] = cat_mastered.get(cat, 0) + cnt
+        elif st != 'new':
+            learning_words += cnt
+
+    recitation_rank = get_recitation_level(mastered_words, total_words)
     # GitHub 语言条式占比（一位小数，供总体进度卡分段条/图例使用）
     if total_words > 0:
         master_percent = round(mastered_words / total_words * 100, 1)
@@ -146,11 +229,14 @@ def dashboard(request):
 
     # by category
     cats = [('required', '必考词'), ('basic', '基础词'), ('advanced', '超纲词')]
-    category_stats = {}
-    for code, label in cats:
-        total = Word.objects.filter(category=code).count()
-        mastered = StudyProgress.objects.filter(word__category=code, status='mastered').count()
-        category_stats[code] = {'label': label, 'total': total, 'mastered': mastered}
+    category_stats = {
+        code: {
+            'label': label,
+            'total': word_cat_counts.get(code, 0),
+            'mastered': cat_mastered.get(code, 0),
+        }
+        for code, label in cats
+    }
 
     streak = get_streak()
     today_checkin = DailyCheckIn.objects.filter(date=today).first()
@@ -197,6 +283,10 @@ def dashboard(request):
         'daily_new_target': task['new_target'],
         'daily_review_done': task['review_done'],
         'daily_review_target': task['review_target'],
+        'new_remaining': task['new_remaining'],
+        'review_remaining': task['review_remaining'],
+        'overnight_recall': _overnight_recall(today),
+        'today': today,
         'settings': settings_obj,
         'plan': active_plan,
         'plan_today': plan_today,
@@ -241,6 +331,8 @@ def ai_import(request):
 
 
 def word_detail(request, word_id):
+    from ..sense_review import describe_senses
+
     word = get_object_or_404(Word, id=word_id)
     progress, _ = StudyProgress.objects.get_or_create(word=word)
     is_fav = hasattr(word, 'favorite')
@@ -250,6 +342,7 @@ def word_detail(request, word_id):
         'progress': progress,
         'is_favorite': is_fav,
         'note': note,
+        'senses': describe_senses(word) if getattr(settings, 'SERVER_MODE', False) else [],
     })
 
 
@@ -320,11 +413,21 @@ def learn_start(request):
     presets = StudyPreset.objects.filter(preset_type='learn')
     for p in presets:
         p.params_json = json.dumps(p.params or {}, ensure_ascii=False)
+    sync = resume_context(request)
+    if sync and sync['snapshot']:
+        snapshot = sync['snapshot']
+        sync['snapshot'] = {
+            'mode': snapshot['mode'], 'checkMode': snapshot['checkMode'],
+            'total': sum(appearance == 0 for _, appearance in snapshot['queue']),
+            'index': len(snapshot['gateDoneIds']) if snapshot['checkMode'] == 'gates' else snapshot['index'],
+        }
     return render(request, 'learn_start.html', {
         'units': units, 'plan_today': plan_today, 'batch_size': settings_obj.batch_size,
         'batch_options': [10, 20, 30, 50], 'presets': presets,
         'daily_pick_count': daily_pick_count,
+        'today_word_count': len(_today_practiced_word_ids(today)),
         'review_pick_count': len(_learned_word_ids()),
+        'learn_sync': sync,
     })
 
 
@@ -434,9 +537,13 @@ def learn_session(request):
     if plan_task:
         unit_ids = plan_task['unit_nums']
 
-    # 重复练习（今日已背 · 临时自测）：词表来自 session 中经服务端校验的 ID，
-    # 二次限制在今日已背集合内；强制纯背诵（不写任何正式学习数据）。
+    # 重复练习沿用会话中已校验的词表；只有主动标记「不会」会写入学习进度。
     practice_only = request.GET.get('practice') == '1'
+    sync = None if practice_only else resume_context(request)
+    resume_requested = sync is not None and request.GET.get('resume') == '1'
+    snapshot = sync['snapshot'] if resume_requested else None
+    if sync is not None:
+        sync['snapshot'] = None
     practice_ids = None
     if practice_only:
         check = 'none'
@@ -484,7 +591,9 @@ def learn_session(request):
     query = Word.objects.all()
     daily_pick_ids = None
     fav_ids = None
-    if practice_only:
+    if resume_requested:
+        query = query.filter(pk__in={word_id for word_id, _ in snapshot['queue']}) if snapshot else query.none()
+    elif practice_only:
         # 重复练习：词表完全由 session 中校验过的 ID 决定，忽略 scope/units 等参数
         query = query.filter(id__in=practice_ids)
     elif scope == 'daily':
@@ -510,7 +619,7 @@ def learn_session(request):
         query = query.filter(unit__number__in=unit_ids)
 
     # 今日自选 / 收藏词汇均为「选了就背」，不做掌握状态/永不忘记过滤；其余范围沿用旧规则
-    if not practice_only and scope not in ('daily', 'favorites'):
+    if not resume_requested and not practice_only and scope not in ('daily', 'favorites'):
         # 永不忘记的词（is_excluded）不再出现
         query = query.exclude(progress__is_excluded=True)
 
@@ -526,7 +635,10 @@ def learn_session(request):
 
     words = list(query)
 
-    if mode in ('random', 'cover_en', 'cover_zh'):
+    if snapshot:
+        mode, check = snapshot['mode'], snapshot['checkMode']
+        gate_repeats, gate_interleave = snapshot['gateRepeats'], snapshot['gateInterleave']
+    elif mode in ('random', 'cover_en', 'cover_zh'):
         random.shuffle(words)
     elif practice_only and practice_ids:
         # 顺序模式按勾选顺序排列
@@ -544,7 +656,7 @@ def learn_session(request):
         words = sorted(words, key=lambda w: (w.unit.number, w.list_number))
 
     # 乱序模式下先洗牌再截取（相当于随机抽 N 个）；顺序模式取前 N 个
-    if count_limit:
+    if count_limit and not resume_requested:
         words = words[:count_limit]
 
     # 批量预取进度，避免 N+1
@@ -573,9 +685,21 @@ def learn_session(request):
             'is_favorite': w.id in favorite_ids,
         })
 
+    if snapshot:
+        by_id = {word['id']: word for word in word_data}
+        index = snapshot['index']
+        queue = snapshot['queue']
+        word_data = [dict(by_id[word_id], interleave_no=appearance)
+                     for word_id, appearance in queue if word_id in by_id]
+        snapshot['index'] = min(sum(word_id in by_id for word_id, _ in queue[:index]),
+                                max(0, len(word_data) - 1))
+        if queue[index][0] not in by_id:
+            snapshot['position'] = None
+        sync['snapshot'] = {key: value for key, value in snapshot.items() if key != 'queue'} if word_data else None
+
     # 用 session 记录词 ID 列表（供复习页用）；重复练习不覆盖，避免污染正式背诵的断点
     if not practice_only:
-        request.session['learn_words'] = [w['id'] for w in word_data]
+        request.session['learn_words'] = list(dict.fromkeys(w['id'] for w in word_data))
         request.session['learn_mode'] = mode
 
     return render(request, 'learn_session.html', {
@@ -589,6 +713,7 @@ def learn_session(request):
         'words_json': json.dumps(word_data, ensure_ascii=False),
         'words_data': word_data,
         'practice_only': practice_only,
+        'learn_sync': sync,
     })
 
 
@@ -749,6 +874,36 @@ def api_daily_pick_toggle(request):
 
 
 @require_http_methods(["POST"])
+def api_daily_pick_batch(request):
+    """批量加入或移出今日自选清单（例如选中/取消当前单元全部单词）。"""
+    try:
+        data = json.loads(request.body or '{}')
+    except (ValueError, TypeError):
+        return JsonResponse({'success': False, 'error': '请求数据格式错误'}, status=400)
+    raw_ids = data.get('word_ids', [])
+    action = data.get('action', 'add')
+    if not isinstance(raw_ids, list):
+        return JsonResponse({'success': False, 'error': 'word_ids 必须是列表'}, status=400)
+    word_ids = [int(x) for x in raw_ids if str(x).isdigit()]
+    today = timezone.localdate()
+    rollover_daily_picks(today)
+    if action == 'remove':
+        for i in range(0, len(word_ids), 500):
+            DailyPick.objects.filter(date=today, word_id__in=word_ids[i:i+500]).delete()
+    else:
+        existing_ids = set()
+        for i in range(0, len(word_ids), 500):
+            chunk = word_ids[i:i+500]
+            existing_ids.update(DailyPick.objects.filter(date=today, word_id__in=chunk).values_list('word_id', flat=True))
+        to_create = [DailyPick(date=today, word_id=wid) for wid in word_ids if wid not in existing_ids]
+        if to_create:
+            DailyPick.objects.bulk_create(to_create, batch_size=500, ignore_conflicts=True)
+    total = DailyPick.objects.filter(date=today).count()
+    current_picked = list(DailyPick.objects.filter(date=today).values_list('word_id', flat=True))
+    return JsonResponse({'success': True, 'total': total, 'picked_ids': current_picked})
+
+
+@require_http_methods(["POST"])
 def api_daily_pick_clear(request):
     """清空今日自选清单。"""
     DailyPick.objects.filter(date=timezone.localdate()).delete()
@@ -801,6 +956,107 @@ def api_daily_pick_random(request):
         'added': len(added_ids),
         'total': total,
     })
+
+
+# ==================== 今日文章：用今日所学词生成考研难度短文 ====================
+
+DAILY_ARTICLE_MAX_WORDS = 40
+
+
+def _daily_article_words(today=None):
+    """今日文章的候选词：当天已学（背诵明细 ∪ 新学），今日答错的词优先，按词书顺序，最多 40 个。"""
+    today = today or timezone.localdate()
+    ids = _today_practiced_word_ids(today)
+    if not ids:
+        return []
+    wrong_ids = set(
+        StudyRecord.objects.filter(created_at__date=today, word_id__in=ids)
+        .exclude(action__in=('known', 'spelling_ok', 'meaning_ok', 'skip'))
+        .values_list('word_id', flat=True)
+    )
+    words = list(Word.objects.filter(id__in=ids).select_related('unit')
+                 .order_by('unit__number', 'list_number', 'id'))
+    words.sort(key=lambda w: w.id not in wrong_ids)
+    return words[:DAILY_ARTICLE_MAX_WORDS]
+
+
+def _article_word_items(words):
+    return [{'id': w.id, 'w': w.word, 'ph': w.phonetic_us or '', 'm': w.meanings_display()[:80]}
+            for w in words]
+
+
+def _article_payload(article):
+    return {
+        'date': article.date.isoformat(),
+        'title': article.title,
+        'passage': article.passage,
+        'translation': article.translation,
+        'words': _article_word_items(article.word_list()),
+    }
+
+
+def _ai_model_configured():
+    try:
+        resolve_ai_model({})
+        return True
+    except ValueError:
+        return False
+
+
+def daily_article_page(request):
+    """今日文章页：阅读当天（或 ?date= 指定日期）生成的考研难度短文，目标词高亮可点查释义。"""
+    raw = (request.GET.get('date') or '').strip()
+    try:
+        day = date.fromisoformat(raw) if raw else timezone.localdate()
+    except ValueError:
+        raise Http404('日期格式错误')
+    today = timezone.localdate()
+    article = DailyArticle.objects.filter(date=day).first()
+    return render(request, 'daily_article.html', {
+        'article_data': _article_payload(article) if article else None,
+        'article_words': article.word_list() if article else [],
+        'dates': list(DailyArticle.objects.values_list('date', flat=True)[:30]),
+        'day': day,
+        'is_today': day == today,
+        'today_word_count': len(_daily_article_words(today)),
+        'has_ai_model': _ai_model_configured(),
+    })
+
+
+@require_http_methods(['POST'])
+def api_daily_article_generate(request):
+    """生成今日文章：取今日已学词 → AI 写考研难度短文 → 覆盖保存当天文章。
+    请求：{model_id?}；返回：{success, article} 或 {success: false, error}"""
+    try:
+        data = json.loads(request.body or '{}')
+    except (ValueError, TypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    words = _daily_article_words()
+    if not words:
+        return JsonResponse({'success': False, 'error': '今天还没有背过的词，先去背一轮再来生成文章'}, status=400)
+    if not data.get('model_id') and not _ai_model_configured():
+        return JsonResponse({'success': False, 'error': '未配置可用 AI 模型，请先在「设置 → AI模型」中配置'}, status=400)
+    lines = ['%s | %s | %s' % (w.word, '/'.join(w.get_meanings_by_pos()) or '-', w.meanings_display())
+             for w in words]
+    content, err = builtin_ai_exam_call(daily_article_prompt(lines), temperature=0.7,
+                                        data=data, action='daily_article')
+    if err:
+        return JsonResponse({'success': False, 'error': f'AI 调用失败：{err}'}, status=502)
+    payload = _extract_json_obj(content)
+    if not isinstance(payload, dict):
+        return JsonResponse({'success': False, 'error': 'AI 返回格式异常，未保存任何内容'}, status=502)
+    title = str(payload.get('title') or '').strip()[:200]
+    passage = str(payload.get('passage') or '').strip()
+    translation = str(payload.get('translation') or '').strip()
+    if not title or len(passage.split()) < 100:
+        return JsonResponse({'success': False, 'error': 'AI 返回的文章不完整，未保存任何内容'}, status=502)
+    article, _ = DailyArticle.objects.update_or_create(
+        date=timezone.localdate(),
+        defaults={'title': title, 'passage': passage, 'translation': translation})
+    article.words.set(words)
+    return JsonResponse({'success': True, 'article': _article_payload(article)})
 
 
 def review_start(request):
@@ -890,6 +1146,8 @@ def review_session(request):
     today = timezone.localdate()
     yesterday = today - timedelta(days=1)
     settings_obj = UserSettings.get_settings()
+    review_sync = resume_context(request, 'review')
+    snapshot = review_sync['snapshot'] if review_sync and request.GET.get('resume') == '1' else None
 
     # 范围参数：units 多选单元编号；scope 掌握状态
     unit_ids = [u for u in request.GET.getlist('units') if str(u).strip().isdigit()]
@@ -907,9 +1165,6 @@ def review_session(request):
 
     # 随机复习模式
     random_mode = request.GET.get('mode') == 'random' or request.GET.get('random') == '1'
-    if request.GET.get('mode') == 'random':
-        # 新一轮随机复习：清空历史记录
-        request.session['random_review_done'] = []
 
     # 本轮抽取数量
     target = max(1, review_target)
@@ -944,20 +1199,57 @@ def review_session(request):
     # 每组内再按近期错误风险和遗忘紧迫度排序。
     ordered, due_total = _order_review_progress(all_progress, today)
 
-    # 随机复习：跳过本轮已复习过的词（session 记录）
-    done_ids = request.session.get('random_review_done', []) or []
-    if random_mode and done_ids:
-        done_set = set(done_ids)
-        ordered = [p for p in ordered if p.id not in done_set]
-
     total_candidate = len(ordered)  # 本次能复习的全部词
     batch = ordered[:target]
-
-    # 记录本轮已复习的词（随机模式）
-    if random_mode and batch:
-        done_ids = request.session.get('random_review_done', []) or []
-        done_ids.extend(p.id for p in batch)
-        request.session['random_review_done'] = done_ids[-2000:]
+    random_page_url = next_random_url = ''
+    if random_mode and not snapshot:
+        rounds = request.session.get('random_review_rounds', {})
+        run = request.GET.get('run')
+        default_offset = 0
+        if not run and rounds and request.GET.get('random') == '1':
+            # 兼容旧页面的“继续随机复习”链接，随后改用带批次位置的地址。
+            run = next(reversed(rounds))
+            default_offset = target
+        if run and run not in rounds:
+            return redirect('words:review_start')
+        if not run:
+            run = uuid4().hex
+            # 限制会话大小，同时允许不同标签页独立复习。
+            rounds = dict(list(rounds.items())[-2:])
+            rounds[run] = [p.pk for p in ordered]
+            request.session['random_review_rounds'] = rounds
+        queue = rounds[run]
+        try:
+            offset = max(0, min(len(queue), int(request.GET.get('offset', default_offset))))
+        except ValueError:
+            offset = 0
+        # 本轮的顺序固定；答题改变掌握状态后刷新，仍停在原来的批次。
+        active = StudyProgress.objects.filter(is_excluded=False).exclude(status='new')
+        live_ids = set(active.values_list('pk', flat=True))
+        while offset < len(queue) and not live_ids.intersection(queue[offset:offset + target]):
+            offset += target
+        page_ids = queue[offset:offset + target]
+        by_id = active.select_related('word').in_bulk(page_ids)
+        batch = [by_id[pk] for pk in page_ids if pk in by_id]
+        total_candidate = len(batch) + sum(pk in live_ids for pk in queue[offset + target:])
+        params = request.GET.copy()
+        params['run'] = run
+        params['count'] = str(target)
+        params['offset'] = str(offset)
+        random_page_url = '?' + params.urlencode()
+        params['offset'] = str(offset + target)
+        next_random_url = '?' + params.urlencode()
+    if snapshot:
+        queue_ids = [word_id for word_id, _ in snapshot['queue']]
+        by_id = {
+            progress.word_id: progress
+            for progress in StudyProgress.objects.filter(word_id__in=queue_ids).select_related('word')
+        }
+        if set(queue_ids) <= by_id.keys():
+            batch = [by_id[word_id] for word_id in queue_ids]
+            total_candidate = len(batch)
+        else:
+            snapshot = None
 
     favorite_ids = set(
         Favorite.objects.filter(word_id__in=[p.word_id for p in batch])
@@ -999,9 +1291,6 @@ def review_session(request):
     else:
         unit_label = '全部单元'
 
-    # 继续随机复习链接参数
-    units_param = '&'.join('units=%s' % u for u in unit_ids)
-
     return render(request, 'review_session.html', {
         'review_count': len(word_data),
         'words_json': json.dumps(word_data, ensure_ascii=False),
@@ -1018,8 +1307,10 @@ def review_session(request):
         'random_mode': random_mode,
         'random_count': target,
         'scope': scope,
-        'units_param': units_param,
+        'random_page_url': random_page_url,
+        'next_random_url': next_random_url,
         'gate_answer_show': settings_obj.gate_answer_show,
+        'review_sync': {**review_sync, 'snapshot': snapshot} if review_sync else None,
     })
 
 
@@ -1056,11 +1347,12 @@ def plan_create(request):
 
 def settings_page(request):
     settings_obj = UserSettings.get_settings()
-    ai_models = AIModel.objects.all().order_by('-enabled', 'id')
+    ai_models = _visible_ai_models(AIModel.objects.all()).order_by('-enabled', 'id')
     return render(request, 'settings.html', {
         'settings': settings_obj,
         'ai_models': ai_models,
         'app_version': 'v' + settings.APP_VERSION,
+        'app_release_date': settings.APP_RELEASE_DATE,
         'app_version_note': getattr(settings, 'APP_VERSION_NOTE', ''),
     })
 
@@ -1403,7 +1695,7 @@ def api_words(request):
     elif per_page > 200:
         per_page = 200
 
-    qs = Word.objects.select_related('unit', 'progress').all()
+    qs = Word.objects.select_related('unit', 'progress', 'favorite').all()
     if search:
         qs = qs.filter(Q(word__icontains=search) | Q(meanings__icontains=search))
     if category:
@@ -1726,22 +2018,6 @@ def _sort_bucket_with_risk_jitter(bucket, key_fn):
     return result
 
 
-def _track_consecutive(progress, correct):
-    """维护连续答对计数；连续答对达到阈值时自动标记为永不忘记（is_excluded）。
-
-    背诵/复习共用：答对 +1，答错清零；返回是否触发自动排除。
-    """
-    if correct:
-        progress.consecutive_correct += 1
-        if progress.consecutive_correct >= CONSECUTIVE_THRESHOLD:
-            progress.is_excluded = True
-            progress.status = 'mastered'
-            return True
-    else:
-        progress.consecutive_correct = 0
-    return False
-
-
 def _schedule_next_review(progress, today):
     """按「每天固定复习，直到完全掌握」自动安排下次复习时间：
     - 已标记「永不忘记/完全掌握」(is_excluded) 的词：不再自动排期（置空），
@@ -1755,85 +2031,73 @@ def _schedule_next_review(progress, today):
         progress.next_review = today + timedelta(days=1)
 
 
-def _apply_wrong_progress(word, today=None, now=None):
-    """把一次已确认的真实答错应用到 StudyProgress，与既有考试错题口径一致：
-    增加错误计数、记录最近复习时间、安排明天复习；已掌握词保持「会」不降级，
-    仅清零连续答对计数。供词性学习等入口复用，保证错误知识库/风险推荐不漏词。
-    返回更新后的 StudyProgress（失败时不抛出，返回 None）。"""
-    try:
-        today = today or timezone.localdate()
-        now = now or timezone.now()
-        progress, created = StudyProgress.objects.get_or_create(word=word)
-        if created or progress.status == 'new':
-            progress.learned_date = today
-            progress.is_today_new = True
+def _mark_unmastered(progress):
+    progress.status = 'learning'
+    progress.mastery_level = 0
+    progress.is_excluded = False
+    progress.consecutive_correct = 0
+
+
+def _apply_study_outcome(progress, correct, today, now, *, promote_correct=True, track_correct=True):
+    """在本次作答事务中立即更新状态、错题计数与复习排期。"""
+    if progress.status == 'new':
+        progress.learned_date = today
+        progress.is_today_new = True
+    auto_excluded = False
+    if not correct:
+        _mark_unmastered(progress)
         progress.error_count += 1
-        if progress.status == 'mastered':
-            # 已掌握词一次失误不清零降级，仅清零连续答对并安排明天巩固
-            progress.consecutive_correct = 0
-        else:
-            progress.mastery_level = 0
-            progress.status = 'learning'
-            _track_consecutive(progress, False)
-        progress.review_count += 1
-        progress.last_review = now
-        _schedule_next_review(progress, today)
-        progress.save()
-        return progress
-    except Exception:
-        return None
+    elif promote_correct:
+        progress.mastery_level = 5
+        progress.status = 'mastered'
+        if track_correct:
+            progress.consecutive_correct += 1
+            auto_excluded = progress.consecutive_correct >= CONSECUTIVE_THRESHOLD
+            if auto_excluded:
+                progress.is_excluded = True
+    progress.review_count += 1
+    progress.last_review = now
+    _schedule_next_review(progress, today)
+    progress.save()
+    return auto_excluded
+
+
+def _apply_wrong_progress(word):
+    progress, _ = StudyProgress.objects.select_for_update().get_or_create(word=word)
+    _apply_study_outcome(progress, False, timezone.localdate(), timezone.now())
+    return progress
 
 
 @require_http_methods(['POST'])
 def api_mark_word(request, action, word_id):
     try:
         word = get_object_or_404(Word, id=word_id)
-        progress, created = StudyProgress.objects.get_or_create(word=word)
-        today = timezone.localdate()
-        now = timezone.now()
-
-        if created or progress.status == 'new':
-            progress.learned_date = today
-            progress.is_today_new = True
-
-        if action == 'mastered':
-            progress.mastery_level = 5
-            progress.status = 'mastered'
-            auto_excluded = _track_consecutive(progress, True)
-        elif action in ('fuzzy', 'unknown'):
-            progress.error_count += 1
-            if progress.status == 'mastered':
-                progress.consecutive_correct = 0
-            else:
-                progress.mastery_level = 0
-                progress.status = 'learning'
-                _track_consecutive(progress, False)
-            auto_excluded = False
-        else:
+        if action not in ('mastered', 'fuzzy', 'unknown'):
             return JsonResponse({'error': '无效操作'}, status=400)
-
-        progress.review_count += 1
-        progress.last_review = now
-        # 自动复习调度：今天学会/复习过的词 → 明天自动进入复习栏目
-        _schedule_next_review(progress, today)
-        progress.save()
-
-        # 更新今日正确率统计
-        checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
-        if action == 'mastered':
-            checkin.today_correct += 1
-        else:
-            checkin.today_wrong += 1
-        checkin.save()
-
-        # 记录背词历史
         try:
             mark_data = json.loads(request.body or '{}')
-        except Exception:
+        except (TypeError, ValueError):
             mark_data = {}
-        _record_study(word, 'known' if action == 'mastered' else 'unknown', mark_data)
+        if not isinstance(mark_data, dict):
+            mark_data = {}
+        if mark_data.get('mode') == 'practice' and (
+            action != 'unknown' or word_id not in (request.session.get('practice_word_ids') or [])
+        ):
+            return JsonResponse({'error': '该词不在本轮重复练习中'}, status=400)
 
-        auto_checked = update_daily_checkin()
+        today = timezone.localdate()
+        correct = action == 'mastered'
+        with transaction.atomic(using=learning_db()):
+            progress, _ = StudyProgress.objects.select_for_update().get_or_create(word=word)
+            auto_excluded = _apply_study_outcome(progress, correct, today, timezone.now())
+            checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
+            if correct:
+                checkin.today_correct += 1
+            else:
+                checkin.today_wrong += 1
+            checkin.save()
+            _record_study(word, 'known' if correct else 'unknown', mark_data)
+            auto_checked = update_daily_checkin()
 
         return JsonResponse({
             'success': True,
@@ -2195,47 +2459,29 @@ def _get_or_create_pending_judgment(word, kind, answer, *, question=None, mode='
     return obj
 
 
-def _apply_meaning_verdict(word, verdict, *, data=None, mode='meaning', source='learn',
-                           record=True, mistake_type='meaning', error_detail=None,
-                           attempt=None):
-    """把一个**已定论**的释义结果落到学习进度与统计（correct/partial/wrong）。
-    pending_review 不走这里；本函数与 `_apply_wrong_progress` 口径一致，
-    是最终结论的唯一写库入口，保证补判/人工改判后只写一次。"""
+def _apply_meaning_verdict(word, verdict, *, data=None, mode='', source='learn',
+                           preserve_mastery=False, error_detail=None):
+    """记录已定论的释义结果；实时判定和补判共用。"""
     today = timezone.localdate()
-    now = timezone.now()
-    checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
-
-    if verdict in ('correct', 'partial'):
-        progress, created = StudyProgress.objects.get_or_create(word=word)
-        if created or progress.status == 'new':
-            progress.learned_date = today
-            progress.is_today_new = True
-        progress.meaning_attempts += 1
+    progress, _ = StudyProgress.objects.select_for_update().get_or_create(word=word)
+    correct = verdict in ('correct', 'partial')
+    progress.meaning_attempts += 1
+    if correct:
         progress.meaning_correct += 1
-        progress.mastery_level = 5
-        progress.status = 'mastered'
-        _track_consecutive(progress, True)
-        progress.review_count += 1
-        progress.last_review = now
-        _schedule_next_review(progress, today)
-        progress.save()
+    auto_excluded = _apply_study_outcome(
+        progress, correct, today, timezone.now(), promote_correct=not preserve_mastery,
+    )
+    checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
+    record_data = {**(data or {}), 'source': source}
+    if correct:
         checkin.today_correct += 1
-        checkin.save()
-        if record:
-            _record_study(word, 'meaning_ok', data or {})
-        return progress, checkin
-
-    # 已确认的真实答错：与既有考试错题口径一致（mastered 不降级，仅 error_count+1）
-    progress = _apply_wrong_progress(word, today, now)
-    if progress is not None:
-        progress.meaning_attempts += 1
-        progress.save(update_fields=['meaning_attempts'])
-    checkin.today_wrong += 1
+        _record_study(word, 'meaning_ok', record_data)
+    else:
+        checkin.today_wrong += 1
+        _record_study(word, 'meaning_wrong', record_data, mode=mode,
+                      mistake_type='meaning', error_detail=error_detail or {})
     checkin.save()
-    if record:
-        _record_study(word, 'meaning_wrong', data or {}, mode=mode,
-                      mistake_type=mistake_type, error_detail=error_detail or {})
-    return progress, checkin
+    return progress, auto_excluded
 
 
 def _finalize_pending_judgment(pj, verdict, comment, source, by, data=None):
@@ -2264,7 +2510,7 @@ def _finalize_pending_judgment(pj, verdict, comment, source, by, data=None):
             _apply_meaning_verdict(
                 word, verdict, data=dict(data or {}),
                 mode=(fresh.mode or fresh.kind), source=(fresh.source or 'learn'),
-                mistake_type='meaning',
+                preserve_mastery=(fresh.mode == 'gates' and (fresh.question or {}).get('preserve_mastery') is True),
                 error_detail={'user_answer': fresh.user_answer,
                               'correct': word.get_meanings(),
                               'judged_by': by})
@@ -2275,6 +2521,8 @@ def _finalize_pending_judgment(pj, verdict, comment, source, by, data=None):
         fresh.applied = True
         fresh.save(update_fields=['resolved', 'final_verdict', 'resolved_by',
                                   'resolved_at', 'applied'])
+        if fresh.kind != 'pos_open':
+            update_daily_checkin()
     return True, ''
 
 
@@ -2285,54 +2533,27 @@ def api_spelling_check(request, word_id):
         data = json.loads(request.body)
         answer = (data.get('answer') or '').strip()
         word = get_object_or_404(Word, id=word_id)
-        progress, created = StudyProgress.objects.get_or_create(word=word)
-        today = timezone.localdate()
-        now = timezone.now()
-
-        if created or progress.status == 'new':
-            progress.learned_date = today
-            progress.is_today_new = True
-
         correct = bool(answer) and _normalize_spelling(answer) == _normalize_spelling(word.word)
-
-        progress.spelling_attempts += 1
-        if correct:
-            progress.spelling_correct += 1
-            progress.mastery_level = 5
-            progress.status = 'mastered'
-        else:
-            progress.error_count += 1
-            if progress.status == 'mastered':
-                progress.consecutive_correct = 0
-                auto_excluded = False
+        preserve_mastery = data.get('mode') == 'gates' and data.get('preserve_mastery') is True
+        today = timezone.localdate()
+        with transaction.atomic(using=learning_db()):
+            progress, _ = StudyProgress.objects.select_for_update().get_or_create(word=word)
+            progress.spelling_attempts += 1
+            if correct:
+                progress.spelling_correct += 1
+            auto_excluded = _apply_study_outcome(
+                progress, correct, today, timezone.now(), promote_correct=not preserve_mastery,
+            )
+            checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
+            if correct:
+                checkin.today_correct += 1
+                _record_study(word, 'spelling_ok', data)
             else:
-                progress.mastery_level = 0
-                progress.status = 'learning'
-                auto_excluded = _track_consecutive(progress, False)
-        if correct:
-            auto_excluded = _track_consecutive(progress, True)
-        progress.review_count += 1
-        progress.last_review = now
-        # 自动复习调度：今天默写过的词 → 明天自动进入复习栏目
-        _schedule_next_review(progress, today)
-        progress.save()
-
-        checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
-        if correct:
-            checkin.today_correct += 1
-        else:
-            checkin.today_wrong += 1
-        checkin.save()
-
-        # 记录背词历史
-        if correct:
-            _record_study(word, 'spelling_ok', data)
-        else:
-            _record_study(word, 'spelling_wrong', data,
-                          mistake_type='spelling',
-                          error_detail={'user_answer': answer, 'correct': word.word})
-
-        auto_checked = update_daily_checkin()
+                checkin.today_wrong += 1
+                _record_study(word, 'spelling_wrong', data, mistake_type='spelling',
+                              error_detail={'user_answer': answer, 'correct': word.word})
+            checkin.save()
+            auto_checked = update_daily_checkin()
 
         return JsonResponse({
             'success': True,
@@ -2357,25 +2578,29 @@ def api_meaning_check(request, word_id):
         policy = _judge_meaning_answer(word, answer, data)
         verdict = policy['verdict']
         comment = policy['comment']
+        preserve_mastery = data.get('mode') == 'gates' and data.get('preserve_mastery') is True
 
         if verdict == 'pending_review':
             # 待复核：只留「尝试过」的痕迹，绝不写错误事件、不改掌握状态与今日对错
-            today = timezone.localdate()
-            progress, created = StudyProgress.objects.get_or_create(word=word)
-            if created or progress.status == 'new':
-                progress.learned_date = today
-                progress.is_today_new = True
-            progress.meaning_attempts += 1
-            progress.last_review = timezone.now()
-            progress.save()
-            pending = _get_or_create_pending_judgment(
-                word, 'meaning', answer, mode=(data.get('mode') or ''),
-                source=(data.get('source') or 'learn'),
-                reason_code=policy['reason_code'],
-                dedupe_key=_pending_dedupe_key(
-                    'meaning', data.get('source') or 'learn',
-                    data.get('mode') or '-', word.id, _ensure_session_key(request)))
-            auto_checked = update_daily_checkin()
+            session_key = _ensure_session_key(request)
+            with transaction.atomic(using=learning_db()):
+                today = timezone.localdate()
+                progress, created = StudyProgress.objects.select_for_update().get_or_create(word=word)
+                if created or progress.status == 'new':
+                    progress.learned_date = today
+                    progress.is_today_new = True
+                progress.meaning_attempts += 1
+                progress.last_review = timezone.now()
+                progress.save()
+                pending = _get_or_create_pending_judgment(
+                    word, 'meaning', answer, mode=(data.get('mode') or ''),
+                    question={'preserve_mastery': preserve_mastery} if data.get('mode') == 'gates' else None,
+                    source=(data.get('source') or 'learn'),
+                    reason_code=policy['reason_code'],
+                    dedupe_key=_pending_dedupe_key(
+                        'meaning', data.get('source') or 'learn',
+                        data.get('mode') or '-', word.id, session_key))
+                auto_checked = update_daily_checkin()
             return JsonResponse({
                 'success': True, 'verdict': 'pending_review', 'comment': comment,
                 'reason_code': policy['reason_code'], 'pending_id': pending.id,
@@ -2383,11 +2608,12 @@ def api_meaning_check(request, word_id):
                 'auto_checked': auto_checked, 'auto_excluded': False,
             })
 
-        progress, _checkin = _apply_meaning_verdict(
-            word, verdict, data=data, mode='',
-            source=(data.get('source') or 'learn'), mistake_type='meaning',
-            error_detail={'user_answer': answer, 'correct': word.get_meanings()})
-        auto_checked = update_daily_checkin()
+        with transaction.atomic(using=learning_db()):
+            progress, auto_excluded = _apply_meaning_verdict(
+                word, verdict, data=data, source=(data.get('source') or 'learn'),
+                preserve_mastery=preserve_mastery,
+                error_detail={'user_answer': answer, 'correct': word.get_meanings()})
+            auto_checked = update_daily_checkin()
 
         return JsonResponse({
             'success': True,
@@ -2395,9 +2621,9 @@ def api_meaning_check(request, word_id):
             'comment': comment,
             'source': policy['source'],
             'used_ai': policy['source'] == 'ai',
-            'status': progress.status if progress else 'learning',
+            'status': progress.status,
             'auto_checked': auto_checked,
-            'auto_excluded': bool(progress and progress.is_excluded),
+            'auto_excluded': auto_excluded,
         })
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=400)
@@ -2408,46 +2634,47 @@ def api_toggle_mastery(request, word_id):
     """在 会(mastered) 与 不会(未掌握) 之间切换"""
     try:
         word = get_object_or_404(Word, id=word_id)
-        progress, _ = StudyProgress.objects.get_or_create(word=word)
-        today = timezone.localdate()
+        with transaction.atomic(using=learning_db()):
+            progress, _ = StudyProgress.objects.select_for_update().get_or_create(word=word)
+            today = timezone.localdate()
 
-        checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
-        if progress.status == 'mastered':
-            # → 不会
-            progress.status = 'learning'
-            progress.mastery_level = 0
-            # 标记为不会 → 明天自动回到复习队列再巩固
-            _schedule_next_review(progress, today)
-            progress.save()
-            checkin.today_wrong += 1
-            checkin.save()
-            auto_checked = update_daily_checkin()
-            return JsonResponse({
-                'success': True,
-                'is_mastered': False,
-                'status_label': '不会',
-                'auto_checked': auto_checked,
-            })
-        else:
-            # → 会
-            progress.status = 'mastered'
-            progress.mastery_level = 5
-            progress.review_count += 1
-            progress.last_review = timezone.now()
-            if progress.learned_date is None:
-                progress.learned_date = today
-            # 标记为会 → 明天自动进入复习队列巩固
-            _schedule_next_review(progress, today)
-            progress.save()
-            checkin.today_correct += 1
-            checkin.save()
-            auto_checked = update_daily_checkin()
-            return JsonResponse({
-                'success': True,
-                'is_mastered': True,
-                'status_label': '会',
-                'auto_checked': auto_checked,
-            })
+            checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
+            if progress.status == 'mastered':
+                # → 不会
+                _mark_unmastered(progress)
+                # 标记为不会 → 明天自动回到复习队列再巩固
+                _schedule_next_review(progress, today)
+                progress.save()
+                checkin.today_wrong += 1
+                checkin.save()
+                auto_checked = update_daily_checkin()
+                return JsonResponse({
+                    'success': True,
+                    'is_mastered': False,
+                    'status_label': '不会',
+                    'auto_checked': auto_checked,
+                })
+            else:
+                # → 会
+                progress.status = 'mastered'
+                progress.mastery_level = 5
+                progress.review_count += 1
+                progress.last_review = timezone.now()
+                if progress.learned_date is None:
+                    progress.learned_date = today
+                # 标记为会 → 明天自动进入复习队列巩固
+                _schedule_next_review(progress, today)
+                progress.save()
+                checkin.today_correct += 1
+                checkin.save()
+                auto_checked = update_daily_checkin()
+                return JsonResponse({
+                    'success': True,
+                    'is_mastered': True,
+                    'status_label': '会',
+                    'auto_checked': auto_checked,
+                })
+
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=400)
 
@@ -2530,19 +2757,24 @@ def api_today(request):
 
 @require_http_methods(['POST'])
 def api_reset_progress(request):
+    from ..models import WordSenseAttempt
+
     try:
         data = json.loads(request.body)
         scope = data.get('scope', 'all')
-        if scope == 'all':
-            StudyProgress.objects.all().delete()
-            DailyCheckIn.objects.all().delete()
-            message = '已清空全部学习进度'
-        elif scope == 'unit':
-            unit_number = data.get('unit_number')
-            StudyProgress.objects.filter(word__unit__number=unit_number).delete()
-            message = f'已清空 List {unit_number} 的学习进度'
-        else:
-            return JsonResponse({'error': '无效 scope'}, status=400)
+        with transaction.atomic(using=learning_db()):
+            if scope == 'all':
+                StudyProgress.objects.all().delete()
+                WordSenseAttempt.objects.all().delete()
+                DailyCheckIn.objects.all().delete()
+                message = '已清空全部学习进度'
+            elif scope == 'unit':
+                unit_number = data.get('unit_number')
+                StudyProgress.objects.filter(word__unit__number=unit_number).delete()
+                WordSenseAttempt.objects.filter(word__unit__number=unit_number).delete()
+                message = f'已清空 List {unit_number} 的学习进度'
+            else:
+                return JsonResponse({'error': '无效 scope'}, status=400)
 
         return JsonResponse({'success': True, 'message': message})
     except Exception as e:
@@ -2554,15 +2786,16 @@ def api_plan_create(request):
     try:
         data = json.loads(request.body)
         # 停用其他计划
-        StudyPlan.objects.filter(is_active=True).update(is_active=False)
-        plan = StudyPlan.objects.create(
-            name=data.get('name', '我的学习计划'),
-            daily_new_words=int(data.get('daily_new_words', 30)),
-            daily_review_count=int(data.get('daily_review_count', 50)),
-            target_date=datetime.strptime(data['target_date'], '%Y-%m-%d').date() if data.get('target_date') else None,
-            unit_range=json.dumps(data.get('unit_range', [])),
-            is_active=True,
-        )
+        with transaction.atomic(using=learning_db()):
+            StudyPlan.objects.filter(is_active=True).update(is_active=False)
+            plan = StudyPlan.objects.create(
+                name=data.get('name', '我的学习计划'),
+                daily_new_words=int(data.get('daily_new_words', 30)),
+                daily_review_count=int(data.get('daily_review_count', 50)),
+                target_date=datetime.strptime(data['target_date'], '%Y-%m-%d').date() if data.get('target_date') else None,
+                unit_range=json.dumps(data.get('unit_range', [])),
+                is_active=True,
+            )
         return JsonResponse({'success': True, 'plan_id': plan.id})
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=400)
@@ -2764,20 +2997,30 @@ def _get_plan_today_data(plan, today):
     # 整体进度百分比
     overall_pct = round(mastered / total_words * 100, 1) if total_words > 0 else 0
 
-    # 本周每日完成情况（周一到周日）
+    # 本周每日完成情况（周一到周日，2 次区间聚合替代 14 次逐日查询）
     weekday = today.weekday()  # 0=周一
     week_start = today - timedelta(days=weekday)
+    week_end = week_start + timedelta(days=6)
+    unit_filter = {'word__unit__number__in': unit_nums} if unit_nums else {}
+    week_new_map = {
+        row['learned_date']: row['cnt']
+        for row in StudyProgress.objects.filter(
+            learned_date__gte=week_start, learned_date__lte=week_end, **unit_filter
+        ).values('learned_date').annotate(cnt=Count('id'))
+    }
+    week_rev_map = {
+        row['last_review__date']: row['cnt']
+        for row in StudyProgress.objects.filter(
+            last_review__date__gte=week_start, last_review__date__lte=week_end,
+            review_count__gt=0, **unit_filter
+        ).exclude(learned_date=F('last_review__date'))
+        .values('last_review__date').annotate(cnt=Count('id'))
+    }
     weekly = []
     for i in range(7):
         d = week_start + timedelta(days=i)
-        new_cnt = StudyProgress.objects.filter(
-            learned_date=d,
-            **({'word__unit__number__in': unit_nums} if unit_nums else {})
-        ).count()
-        rev_cnt = StudyProgress.objects.filter(
-            last_review__date=d, review_count__gt=0,
-            **({'word__unit__number__in': unit_nums} if unit_nums else {})
-        ).exclude(learned_date=d).count()
+        new_cnt = week_new_map.get(d, 0)
+        rev_cnt = week_rev_map.get(d, 0)
         total_cnt = new_cnt + rev_cnt
         if d > today:
             status = 'future'
@@ -2887,25 +3130,42 @@ def api_stats(request, period):
         'status': e.status,
     } for e in error_words]
 
-    # 分类进度
+    # 分类进度与状态分布（合并为 2 次 GROUP BY 查询替代 13 次 COUNT）
+    word_cat_counts = {
+        row['category']: row['cnt']
+        for row in Word.objects.values('category').annotate(cnt=Count('id'))
+    }
+    cat_mastered = {}
+    cat_learning = {}
+    status_counts = {}
+    for row in StudyProgress.objects.values('status', 'word__category').annotate(cnt=Count('id')):
+        st = row['status']
+        cat = row['word__category']
+        cnt = row['cnt']
+        status_counts[st] = status_counts.get(st, 0) + cnt
+        if st == 'mastered':
+            cat_mastered[cat] = cat_mastered.get(cat, 0) + cnt
+        elif st != 'new':
+            cat_learning[cat] = cat_learning.get(cat, 0) + cnt
+
     cats = [('required', '必考词'), ('basic', '基础词'), ('advanced', '超纲词')]
-    cat_progress = {}
-    for code, label in cats:
-        total = Word.objects.filter(category=code).count()
-        mastered = StudyProgress.objects.filter(word__category=code, status='mastered').count()
-        learning = StudyProgress.objects.filter(word__category=code).exclude(
-            status='new').exclude(status='mastered').count()
-        cat_progress[code] = {
-            'label': label, 'total': total, 'mastered': mastered, 'learning': learning,
+    cat_progress = {
+        code: {
+            'label': label,
+            'total': word_cat_counts.get(code, 0),
+            'mastered': cat_mastered.get(code, 0),
+            'learning': cat_learning.get(code, 0),
         }
+        for code, label in cats
+    }
 
     streak = get_streak()
 
     # 状态分布
-    status_dist = []
-    for status_code, status_label in StudyProgress.STATUS_CHOICES:
-        cnt = StudyProgress.objects.filter(status=status_code).count()
-        status_dist.append({'status': status_code, 'label': status_label, 'count': cnt})
+    status_dist = [
+        {'status': status_code, 'label': status_label, 'count': status_counts.get(status_code, 0)}
+        for status_code, status_label in StudyProgress.STATUS_CHOICES
+    ]
 
     return JsonResponse({
         'days': days_data,
@@ -3427,6 +3687,7 @@ def _build_backup_payload(settings_obj):
     """全量备份数据结构：词库（单元+单词）、设置、学习进度、背词记录、打卡、收藏、笔记、
     速记、计划、预设、AI 模型、会话与消息、写作练习、写作好句、导入记录、学习周报。"""
     from django.core.serializers.json import DjangoJSONEncoder
+    from ..cloud_sync import _question_key, export_daily_articles
 
     data = {
         'version': '2.1',
@@ -3504,6 +3765,7 @@ def _build_backup_payload(settings_obj):
              'date': dp.date.isoformat()}
             for dp in DailyPick.objects.all()
         ],
+        'daily_articles': export_daily_articles(),
         # 选词记录（第十八节）：记录名 / 创建时间 / 成员单词稳定引用 + position
         'pick_records': [
             {
@@ -3527,11 +3789,10 @@ def _build_backup_payload(settings_obj):
                 'id': m.id, 'provider': m.provider, 'model_id': m.model_id,
                 'display_name': m.display_name, 'base_url': m.base_url,
                 'endpoint': m.endpoint,
-                'api_key': '' if getattr(settings, 'SERVER_MODE', False) else m.api_key,
                 'context': m.context,
                 'vision': m.vision, 'enabled': m.enabled,
             }
-            for m in AIModel.objects.filter(shared_model_id__isnull=True)
+            for m in AIModel.objects.filter(shared_model_id__isnull=True, grant_id__isnull=True, desktop_remote_ref__isnull=True)
         ],
         'conversations': [
             {'id': c.id, 'title': c.title, 'created_at': c.created_at.isoformat()}
@@ -3547,19 +3808,23 @@ def _build_backup_payload(settings_obj):
             }
             for m in ChatMessage.objects.all()
         ],
+        'writing_questions': list(ExamQuestion.objects.filter(practices__isnull=False).distinct().values(
+            'exam_type', 'year', 'question_type', 'genre', 'title', 'content', 'prompt',
+            'model_answer', 'tags', 'difficulty', 'is_imported')),
         'writing_practices': [
             {
-                'id': w.id, 'question_id': w.question_id, 'mode': w.mode,
+                'id': w.id, 'question_id': w.question_id, 'question_key': _question_key(w.question), 'mode': w.mode,
                 'source': w.source, 'user_input': w.user_input,
                 'ai_output': w.ai_output, 'score_json': w.score_json,
                 'feedback': w.feedback, 'created_at': w.created_at.isoformat(),
             }
-            for w in WritingPractice.objects.all()
+            for w in WritingPractice.objects.select_related('question')
         ],
         'writing_phrases': [
             {
                 'id': p.id, 'practice_id': p.practice_id, 'phrase': p.phrase,
-                'meaning': p.meaning, 'created_at': p.created_at.isoformat(),
+                'meaning': p.meaning, 'phrase_type': p.phrase_type, 'is_collected': p.is_collected,
+                'created_at': p.created_at.isoformat(),
             }
             for p in WritingPhrase.objects.all()
         ],
@@ -3660,6 +3925,10 @@ def _build_backup_payload(settings_obj):
         ],
     }
 
+    if getattr(settings, 'SERVER_MODE', False):
+        from ..sense_review import export_sense_attempts
+
+        data['sense_attempts'] = export_sense_attempts()
     return data
 
 
@@ -3776,6 +4045,42 @@ def _backup_progress(p):
         'manual_level': p.manual_level,
         'risk_override': p.risk_override,
     }
+
+
+class BackupQuestionError(ValueError):
+    pass
+
+
+def _restore_writing_questions(data):
+    key_fields = ('exam_type', 'year', 'question_type', 'genre')
+    for row in data.get('writing_questions', []):
+        ExamQuestion.objects.get_or_create(
+            **{field: row[field] for field in key_fields},
+            defaults={field: row[field] for field in (
+                'title', 'content', 'prompt', 'model_answer', 'tags', 'difficulty', 'is_imported')},
+        )
+    question_ids = {row[:-1]: row[-1] for row in ExamQuestion.objects.values_list(*key_fields, 'pk')}
+    links = []
+    for practice in data['writing_practices']:
+        key = practice.get('question_key')
+        if key:
+            pk = question_ids.get(tuple(key))
+            if pk is None:
+                raise BackupQuestionError('找不到备份中作文对应的真题，请先导入该真题后再恢复。')
+        elif practice.get('question_id'):
+            # 老备份只记录本地编号。只有目标库仍有同一条原始练习时才可确认关联。
+            pk = practice['question_id']
+            created_at = practice.get('created_at')
+            if not created_at or not WritingPractice.objects.filter(
+                question_id=pk, created_at=created_at, mode=practice.get('mode', 'essay'),
+                source=practice.get('source', 'ai'), user_input=practice.get('user_input', ''),
+                ai_output=practice.get('ai_output', ''),
+            ).exists():
+                raise BackupQuestionError('旧备份缺少作文真题标识，无法确认原题。请在原库重新导出备份。')
+        else:
+            pk = None
+        links.append(pk)
+    return links
 
 
 @require_http_methods(['POST'])
@@ -3909,11 +4214,25 @@ def api_restore(request):
 
                 # 补齐后重建映射，供后续所有表带 word 的记录使用
                 exe_word_map = dict(Word.objects.values_list('word', 'id'))
+                if getattr(settings, 'SERVER_MODE', False) and 'sense_attempts' in data:
+                    from ..sense_review import restore_sense_attempts
+
+                    restore_sense_attempts(data['sense_attempts'], exe_word_map)
+                if 'daily_articles' in data:
+                    from ..cloud_sync import restore_daily_articles
+                    restore_daily_articles(data['daily_articles'], exe_word_map)
 
                 # --- 1) AI 模型（必须先恢复，其他表 FK 引用模型 id）---
                 id_map = {}
-                if data.get('ai_models'):
-                    AIModel.objects.filter(shared_model_id__isnull=True).delete()
+                if 'ai_models' in data:
+                    from ..cloud_sync import _personal_model_key
+                    personal = AIModel.objects.filter(shared_model_id__isnull=True, grant_id__isnull=True,
+                                                      desktop_remote_ref__isnull=True)
+                    saved_keys = {}
+                    for model in personal:
+                        saved_keys.setdefault(_personal_model_key(model), {})[model.pk] = (
+                            model.api_key, model.api_key_encrypted)
+                    personal.delete()
                     for m in data['ai_models']:
                         old_id = m.get('id')
                         plain = m.get('api_key', '') or ''
@@ -3928,7 +4247,13 @@ def api_restore(request):
                             vision=m.get('vision', True),
                             enabled=m.get('enabled', True),
                         )
-                        if plain and getattr(settings, 'SERVER_MODE', False):
+                        matching = saved_keys.get(_personal_model_key(m2), {})
+                        if not plain and matching:
+                            if old_id in matching:
+                                m2.api_key, m2.api_key_encrypted = matching[old_id]
+                            elif len(matching) == 1:
+                                m2.api_key, m2.api_key_encrypted = next(iter(matching.values()))
+                        elif plain and getattr(settings, 'SERVER_MODE', False):
                             _store_model_key(m2, plain)
                         m2.save()
                         if old_id:
@@ -3993,7 +4318,7 @@ def api_restore(request):
                         )
 
                 # --- 4) 背词记录 ---
-                if data.get('study_records'):
+                if 'study_records' in data:
                     StudyRecord.objects.all().delete()
                     for r in data['study_records']:
                         new_wid = _resolve_word_id(r, 'study_records')
@@ -4008,6 +4333,7 @@ def api_restore(request):
                         rec = StudyRecord.objects.create(
                             word_id=new_wid, action=r['action'],
                             source=r.get('source', 'learn'), mode=r.get('mode', ''),
+                            is_imported=True,
                             mistake_type=r.get('mistake_type', ''),
                             error_detail=r.get('error_detail') or {},
                         )
@@ -4102,7 +4428,7 @@ def api_restore(request):
                 if 'plans' in data:
                     StudyPlan.objects.all().delete()
                     for p in data['plans']:
-                        StudyPlan.objects.create(
+                        plan = StudyPlan.objects.create(
                             name=p['name'],
                             daily_new_words=p.get('daily_new_words', 30),
                             daily_review_count=p.get('daily_review_count', 50),
@@ -4110,9 +4436,11 @@ def api_restore(request):
                             unit_range=p.get('unit_range', '[]'),
                             is_active=p.get('is_active', False),
                         )
+                        if p.get('start_date'):
+                            StudyPlan.objects.filter(pk=plan.pk).update(start_date=p['start_date'])
 
                 # --- 10) 预设 ---
-                if data.get('presets'):
+                if 'presets' in data:
                     StudyPreset.objects.all().delete()
                     for p in data['presets']:
                         StudyPreset.objects.create(
@@ -4122,7 +4450,7 @@ def api_restore(request):
 
                 # --- 11) AI 会话与消息 ---
                 conv_id_map = {}
-                if data.get('conversations'):
+                if 'conversations' in data:
                     Conversation.objects.all().delete()
                     for c in data['conversations']:
                         old_id = c.get('id')
@@ -4131,7 +4459,8 @@ def api_restore(request):
                             conv_id_map[old_id] = new_c.id
                 # 消息：conversation_id 映射 + word_id 跨库映射
                 msg_list = data.get('chat_messages')
-                if msg_list:
+                if 'chat_messages' in data:
+                    valid_conversations = set(Conversation.objects.values_list('id', flat=True))
                     ChatMessage.objects.all().delete()
                     for m in msg_list:
                         new_cid = conv_id_map.get(m.get('conversation_id')) if conv_id_map else m.get('conversation_id')
@@ -4139,18 +4468,19 @@ def api_restore(request):
                         ChatMessage.objects.create(
                             role=m['role'], content=m['content'],
                             word_id=new_wid,  # None 也 OK（word_id 可空）
-                            conversation_id=new_cid,
+                            conversation_id=new_cid if new_cid in valid_conversations else None,
                             attachments=m.get('attachments', []),
                         )
 
                 # --- 12) 写作练习与好句 ---
                 wp_id_map = {}
-                if data.get('writing_practices'):
+                if 'writing_practices' in data:
+                    question_ids = _restore_writing_questions(data)
                     WritingPractice.objects.all().delete()
-                    for w in data['writing_practices']:
+                    for w, question_id in zip(data['writing_practices'], question_ids):
                         old_id = w.get('id')
                         new_w = WritingPractice.objects.create(
-                            question_id=w.get('question_id'),
+                            question_id=question_id,
                             mode=w.get('mode', 'essay'),
                             source=w.get('source', 'ai'),
                             user_input=w.get('user_input', ''),
@@ -4160,19 +4490,22 @@ def api_restore(request):
                         )
                         if old_id:
                             wp_id_map[old_id] = new_w.id
-                    if data.get('writing_phrases'):
-                        WritingPhrase.objects.all().delete()
-                        for p in data['writing_phrases']:
-                            old_pid = p.get('practice_id')
-                            new_pid = wp_id_map.get(old_pid) if old_pid else None
-                            WritingPhrase.objects.create(
-                                practice_id=new_pid,
-                                phrase=p['phrase'],
-                                meaning=p.get('meaning', ''),
-                            )
+                        if w.get('created_at'):
+                            WritingPractice.objects.filter(pk=new_w.pk).update(created_at=w['created_at'])
+                if 'writing_phrases' in data:
+                    WritingPhrase.objects.all().delete()
+                    for p in data['writing_phrases']:
+                        phrase = WritingPhrase.objects.create(
+                            practice_id=wp_id_map.get(p.get('practice_id')),
+                            phrase=p['phrase'], meaning=p.get('meaning', ''),
+                            phrase_type=p.get('phrase_type', 'nice'),
+                            is_collected=p.get('is_collected', True),
+                        )
+                        if p.get('created_at'):
+                            WritingPhrase.objects.filter(pk=phrase.pk).update(created_at=p['created_at'])
 
                 # --- 13) 导入记录 ---
-                if data.get('import_logs'):
+                if 'import_logs' in data:
                     ImportLog.objects.all().delete()
                     for lg in data['import_logs']:
                         ImportLog.objects.create(
@@ -4185,7 +4518,7 @@ def api_restore(request):
                         )
 
                 # --- 14) 学习周报 ---
-                if data.get('learning_reports'):
+                if 'learning_reports' in data:
                     LearningReport.objects.all().delete()
                     for lr in data['learning_reports']:
                         LearningReport.objects.create(
@@ -4196,7 +4529,7 @@ def api_restore(request):
                         )
 
                 # --- 15) 词性学习作答 / 词族与构词法 / 知识反馈 ---
-                if data.get('pos_attempts'):
+                if 'pos_attempts' in data:
                     PosLearningAttempt.objects.all().delete()
                     for pa in data['pos_attempts']:
                         new_wid = _resolve_word_id(pa, 'pos_attempts')
@@ -4219,7 +4552,7 @@ def api_restore(request):
                             PosLearningAttempt.objects.filter(pk=rec.pk).update(created_at=parsed_ca)
 
                 # --- 15b) 待复核判定（第八节）：随备份恢复，缺 word 字符串一律跳过 ---
-                if data.get('pending_judgments'):
+                if 'pending_judgments' in data:
                     PendingJudgment.objects.all().delete()
                     for pj in data['pending_judgments']:
                         new_wid = _resolve_word_id(pj, 'pending_judgments')
@@ -4246,7 +4579,7 @@ def api_restore(request):
                         if parsed_ca:
                             PendingJudgment.objects.filter(pk=rec.pk).update(created_at=parsed_ca)
 
-                if data.get('word_families'):
+                if 'word_families' in data:
                     # 词族整组恢复（成员/构词法/关系内联在 family 下）
                     WordFamily.objects.all().delete()
                     WordFormationPattern.objects.filter(family__isnull=False).delete()
@@ -4302,7 +4635,7 @@ def api_restore(request):
                                 source=r.get('source', 'manual'),
                             )
 
-                if data.get('knowledge_feedback'):
+                if 'knowledge_feedback' in data:
                     KnowledgeFeedback.objects.all().delete()
                     for fb in data['knowledge_feedback']:
                         tt = fb.get('target_type')
@@ -4314,6 +4647,7 @@ def api_restore(request):
                             continue
                         KnowledgeFeedback.objects.create(
                             target_type=tt, target_id=tid, action=fb.get('action', 'focus'))
+                connection.check_constraints()
         finally:
             with connection.cursor() as cur2:
                 cur2.execute('PRAGMA foreign_keys = ON')
@@ -4331,6 +4665,9 @@ def api_restore(request):
                 msg += ('。该备份由旧版本生成，不包含词库本体，新增的单元/单词无法随备份恢复；'
                         '请在新版程序中重新备份，或先在本机导入对应词库后再恢复')
         return JsonResponse({'success': True, 'message': msg})
+    except BackupQuestionError as exc:
+        logger.error('Writing practice restore rolled back: %s', exc)
+        return JsonResponse({'error': str(exc)}, status=400)
     except Exception as e:
         logger.exception('Backup restore failed')
         return JsonResponse({'error': '恢复失败，请检查备份文件格式或内容'}, status=400)
@@ -4508,8 +4845,8 @@ def api_quick_memory_generate(request, word_id):
     payload = {
         'model': model,
         'temperature': 0.4,
-        # 六段式速记（拆解/串义/联想/同族词/例句/总记），500 会被截断
-        'max_tokens': 1200,
+        # 六段式速记（拆解/串义/联想/同族词/例句/总记），支持深度思考模型
+        'max_tokens': 3000,
         'messages': [{'role': 'user', 'content': prompt}],
     }
 
@@ -4609,7 +4946,7 @@ def api_assistant(request):
     payload = {
         'model': cfg['model_id'],
         'temperature': 0.7,
-        'max_tokens': 1000,
+        'max_tokens': 3000,
         'messages': messages,
     }
 
@@ -4658,9 +4995,11 @@ def api_assistant(request):
 
 def ai_chat_page(request):
     """AI 智能助手独立页面：全屏对话 + 文件上传 + 模型选择"""
-    models = AIModel.objects.filter(enabled=True).order_by('id')
+    models = _visible_ai_models(AIModel.objects.filter(enabled=True)).order_by('id')
     settings_obj = UserSettings.get_settings()
-    current_model = settings_obj.assistant_model or models.first()
+    current_model = settings_obj.assistant_model
+    if not current_model or not current_model.enabled or not _model_available_here(current_model):
+        current_model = models.filter(desktop_remote_ref=None).first()
     return render(request, 'ai_chat.html', {
         'models': models,
         'current_model': current_model,
@@ -4696,7 +5035,7 @@ def api_ai_chat(request):
     DELETE /api/ai/chat/?conversation_id=X   → 清空指定会话的记录；缺省清空全部
     """
     if request.method == 'GET':
-        models = AIModel.objects.filter(enabled=True).order_by('id')
+        models = _visible_ai_models(AIModel.objects.filter(enabled=True)).order_by('id')
         conversations = Conversation.objects.all()
 
         conv_id = request.GET.get('conversation_id')
@@ -4799,8 +5138,10 @@ def api_ai_chat(request):
     # 模型选择：前端指定 model_id（数据库记录）> 设置页小助手模型 > 第一个启用模型
     settings_obj = UserSettings.get_settings()
     chosen_id = data.get('model_id')
-    if not chosen_id and settings_obj.assistant_model_id:
-        chosen_id = settings_obj.assistant_model_id
+    if not chosen_id:
+        preferred = settings_obj.assistant_model
+        if preferred and preferred.enabled and _model_available_here(preferred):
+            chosen_id = preferred.id
     try:
         cfg = resolve_ai_model({'model_id': chosen_id} if chosen_id else {})
     except ValueError as e:
@@ -4849,7 +5190,7 @@ def api_ai_chat(request):
     payload = {
         'model': cfg['model_id'],
         'temperature': 0.7,
-        'max_tokens': 2000,
+        'max_tokens': 3500,
         'messages': messages + [{'role': 'user', 'content': content_parts}],
     }
 
@@ -5288,158 +5629,138 @@ def api_exam_submit(request):
             g.pop('need_batch', None)
 
         # ===== 阶段二：判定全部完成后，统一写库（中途失败则零写入，可安全重新交卷）=====
-        today = timezone.localdate()
-        now = timezone.now()
-        checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
+        with transaction.atomic(using=learning_db()):
+            today = timezone.localdate()
+            now = timezone.now()
+            checkin, _ = DailyCheckIn.objects.get_or_create(date=today)
 
-        results = []
-        correct_count = 0
-        pending_count = 0
-        source_stats = {'ai': 0, 'local_exact': 0, 'local_fallback': 0, 'local_blank': 0, 'pending': 0}
-        for g in graded:
-            sq, ans, word = g['sq'], g['ans'], g['word']
-            qid, qtype = sq['id'], sq.get('type', 'choice')
-            is_correct = g['is_correct']
-            answered = g['answered']
-            if qtype == 'meaning':
-                if g['pending']:
-                    source_stats['pending'] += 1
-                elif g['source'] == 'ai':
-                    source_stats['ai'] += 1
-                elif g['source'] == 'local-blank':
-                    source_stats['local_blank'] += 1
-                elif g['source'] == 'local_fallback':
-                    source_stats['local_fallback'] += 1
-                else:
-                    source_stats['local_exact'] += 1
-
-            if word and g['pending']:
-                # 待复核：保存题目与答案供后续补判，绝不写 StudyRecord/进度/今日对错
-                pending = _get_or_create_pending_judgment(
-                    word, 'exam_meaning', ans.get('answer') or '',
-                    question={'type': qtype, 'word_id': qid,
-                              'meanings': word.get_meanings(),
-                              'correct_index': sq.get('correct_index')},
-                    mode='exam_meaning', source='exam',
-                    reason_code=g['reason_code'],
-                    dedupe_key=_pending_dedupe_key(
-                        'exam_meaning', 'exam', 'exam_meaning', qid,
-                        request.session.session_key or ''))
-                pending_count += 1
-                results.append({
-                    'word_id': qid, 'word': word.word, 'meanings': word.get_meanings(),
-                    'correct': False, 'pending': True, 'pending_id': pending.id,
-                    'reason_code': g['reason_code'],
-                    'selected_index': ans.get('selected'),
-                    'correct_index': sq.get('correct_index'), 'type': qtype,
-                    'comment': g['comment'], 'source': 'pending',
-                    'answer': ans.get('answer') or '',
-                    'progress_note': '待复核，未影响掌握状态',
-                })
-                continue
-
-            if is_correct:
-                correct_count += 1
-
-            if word and not answered:
-                # 未作答：考试成绩按错题计分，但不改动任何学习进度
-                # （避免空交一场考试就把已掌握的词批量打成「不会」）
-                results.append({
-                    'word_id': qid,
-                    'word': word.word,
-                    'meanings': word.get_meanings(),
-                    'correct': False,
-                    'selected_index': ans.get('selected'),
-                    'correct_index': sq.get('correct_index'),
-                    'type': qtype,
-                    'comment': g['comment'],
-                    'source': g['source'],
-                    'answer': ans.get('answer') or '',
-                    'progress_note': '未作答，未影响掌握状态',
-                })
-                continue
-
-            if word:
-                progress, _ = StudyProgress.objects.get_or_create(word=word)
-                progress_note = ''
-                if progress.status == 'new':
-                    progress.learned_date = today
-                    progress.is_today_new = True
-                if qtype == 'spelling':
-                    progress.spelling_attempts += 1
-                    if is_correct:
-                        progress.spelling_correct += 1
-                elif qtype == 'meaning':
-                    progress.meaning_attempts += 1
-                    if is_correct:
-                        progress.meaning_correct += 1
-                if is_correct:
-                    # 答对 → 会
-                    progress.mastery_level = 5
-                    progress.status = 'mastered'
-                    checkin.today_correct += 1
-                else:
-                    # 真实答错：记错因一次；但已掌握的词不因一次考试失误清零降级
-                    checkin.today_wrong += 1
-                    progress.error_count += 1
-                    if progress.status == 'mastered':
-                        # 保持「会」，连续答对计数重新积累，并安排明天复习巩固
-                        progress.consecutive_correct = 0
-                        progress_note = '已掌握的词答错一次：保持「会」，已安排明天复习巩固'
+            results = []
+            correct_count = 0
+            pending_count = 0
+            source_stats = {'ai': 0, 'local_exact': 0, 'local_fallback': 0, 'local_blank': 0, 'pending': 0}
+            for g in graded:
+                sq, ans, word = g['sq'], g['ans'], g['word']
+                qid, qtype = sq['id'], sq.get('type', 'choice')
+                is_correct = g['is_correct']
+                answered = g['answered']
+                if qtype == 'meaning':
+                    if g['pending']:
+                        source_stats['pending'] += 1
+                    elif g['source'] == 'ai':
+                        source_stats['ai'] += 1
+                    elif g['source'] == 'local-blank':
+                        source_stats['local_blank'] += 1
+                    elif g['source'] == 'local_fallback':
+                        source_stats['local_fallback'] += 1
                     else:
-                        progress.mastery_level = 0
-                        progress.status = 'learning'
-                        progress_note = '已标记为「不会」'
-                progress.review_count += 1
-                progress.last_review = now
-                # 自动复习调度：今天考过的词 → 明天自动进入复习栏目
-                _schedule_next_review(progress, today)
-                progress.save()
+                        source_stats['local_exact'] += 1
 
-                # 真实答错 → 沉淀错误事件（只记录知识错误，不改计分/掌握口径）
-                if not is_correct:
-                    _record_study(
-                        word, 'meaning_wrong' if qtype == 'meaning' else
-                        ('spelling_wrong' if qtype == 'spelling' else 'unknown'),
-                        ans,
-                        mode=f'exam_{qtype}',
-                        mistake_type=_exam_mistake_type(qtype, exam_direction),
-                        error_detail=_exam_error_detail(qtype, word, ans, sq),
-                    )
-                results.append({
-                    'word_id': qid,
-                    'word': word.word,
-                    'meanings': word.get_meanings(),
-                    'correct': is_correct,
-                    'selected_index': ans.get('selected'),
-                    'correct_index': sq.get('correct_index'),
-                    'type': qtype,
-                    'comment': g['comment'],
-                    'source': g['source'],
-                    'answer': ans.get('answer') or '',
-                    'progress_note': progress_note,
-                })
-            else:
-                results.append({
-                    'word_id': qid, 'word': '?', 'meanings': [],
-                    'correct': is_correct, 'selected_index': ans.get('selected'),
-                    'correct_index': sq.get('correct_index'),
-                    'type': qtype,
-                    'answer': ans.get('answer') or '',
-                    'progress_note': '',
-                })
+                if word and g['pending']:
+                    # 待复核：保存题目与答案供后续补判，绝不写 StudyRecord/进度/今日对错
+                    pending = _get_or_create_pending_judgment(
+                        word, 'exam_meaning', ans.get('answer') or '',
+                        question={'type': qtype, 'word_id': qid,
+                                  'meanings': word.get_meanings(),
+                                  'correct_index': sq.get('correct_index')},
+                        mode='exam_meaning', source='exam',
+                        reason_code=g['reason_code'],
+                        dedupe_key=_pending_dedupe_key(
+                            'exam_meaning', 'exam', 'exam_meaning', qid,
+                            request.session.session_key or ''))
+                    pending_count += 1
+                    results.append({
+                        'word_id': qid, 'word': word.word, 'meanings': word.get_meanings(),
+                        'correct': False, 'pending': True, 'pending_id': pending.id,
+                        'reason_code': g['reason_code'],
+                        'selected_index': ans.get('selected'),
+                        'correct_index': sq.get('correct_index'), 'type': qtype,
+                        'comment': g['comment'], 'source': 'pending',
+                        'answer': ans.get('answer') or '',
+                        'progress_note': '待复核，未影响掌握状态',
+                    })
+                    continue
 
-        checkin.save()
-        auto_checked = update_daily_checkin()
+                if is_correct:
+                    correct_count += 1
 
-        total = len(stored)
-        StudySession.objects.create(
-            date=today,
-            mode='exam',
-            end_time=now,
-            words_count=total,
-            correct_count=correct_count,
-        )
+                if word and not answered:
+                    # 未作答：考试成绩按错题计分，但不改动任何学习进度
+                    # （避免空交一场考试就把已掌握的词批量打成「不会」）
+                    results.append({
+                        'word_id': qid,
+                        'word': word.word,
+                        'meanings': word.get_meanings(),
+                        'correct': False,
+                        'selected_index': ans.get('selected'),
+                        'correct_index': sq.get('correct_index'),
+                        'type': qtype,
+                        'comment': g['comment'],
+                        'source': g['source'],
+                        'answer': ans.get('answer') or '',
+                        'progress_note': '未作答，未影响掌握状态',
+                    })
+                    continue
+
+                if word:
+                    progress, _ = StudyProgress.objects.select_for_update().get_or_create(word=word)
+                    if qtype == 'spelling':
+                        progress.spelling_attempts += 1
+                        if is_correct:
+                            progress.spelling_correct += 1
+                    elif qtype == 'meaning':
+                        progress.meaning_attempts += 1
+                        if is_correct:
+                            progress.meaning_correct += 1
+                    if is_correct:
+                        checkin.today_correct += 1
+                    else:
+                        checkin.today_wrong += 1
+                    _apply_study_outcome(progress, is_correct, today, now, track_correct=False)
+
+                    if not is_correct:
+                        _record_study(
+                            word, 'meaning_wrong' if qtype == 'meaning' else
+                            ('spelling_wrong' if qtype == 'spelling' else 'unknown'),
+                            ans,
+                            mode=f'exam_{qtype}',
+                            mistake_type=_exam_mistake_type(qtype, exam_direction),
+                            error_detail=_exam_error_detail(qtype, word, ans, sq),
+                        )
+                    results.append({
+                        'word_id': qid,
+                        'word': word.word,
+                        'meanings': word.get_meanings(),
+                        'correct': is_correct,
+                        'selected_index': ans.get('selected'),
+                        'correct_index': sq.get('correct_index'),
+                        'type': qtype,
+                        'comment': g['comment'],
+                        'source': g['source'],
+                        'answer': ans.get('answer') or '',
+                        'status': progress.status,
+                        'progress_note': '' if is_correct else '已标记为「不会」，已安排明天复习',
+                    })
+                else:
+                    results.append({
+                        'word_id': qid, 'word': '?', 'meanings': [],
+                        'correct': is_correct, 'selected_index': ans.get('selected'),
+                        'correct_index': sq.get('correct_index'),
+                        'type': qtype,
+                        'answer': ans.get('answer') or '',
+                        'progress_note': '',
+                    })
+
+            checkin.save()
+            auto_checked = update_daily_checkin()
+
+            total = len(stored)
+            StudySession.objects.create(
+                date=today,
+                mode='exam',
+                end_time=now,
+                words_count=total,
+                correct_count=correct_count,
+            )
 
         # 清除本次考试数据（含逐题判定缓存）
         request.session.pop('exam_direction', None)
@@ -5822,6 +6143,7 @@ def api_word_update(request, word_id):
             word.list_number = int(data['list_number'])
 
         # 单元变更：移动到指定单元（缺省时保持原单元）
+        previous_unit_id = word.unit_id
         unit_number = data.get('unit_number')
         if unit_number:
             unit, _ = Unit.objects.get_or_create(
@@ -5836,12 +6158,9 @@ def api_word_update(request, word_id):
         word.save()
 
         # 更新新旧单元的词数
-        if unit_number:
-            for u in Unit.objects.filter(id__in=[word.unit_id]):
-                u.word_count = u.words.count()
-                u.save()
-        word.unit.word_count = word.unit.words.count()
-        word.unit.save()
+        for unit in Unit.objects.filter(id__in={previous_unit_id, word.unit_id}):
+            unit.word_count = unit.words.count()
+            unit.save(update_fields=['word_count'])
 
         return JsonResponse({'success': True, 'message': '单词已更新'})
     except Exception as e:
@@ -6060,13 +6379,17 @@ def _ai_first_choice(result):
 
 
 def _ai_extract_content(result):
-    """结构校验 + 提取非空 choices[0].message.content；异常抛 _AIRequestError('invalid')。"""
+    """结构校验 + 提取非空 choices[0].message.content；异常抛 _AIRequestError('invalid')。
+    兼容深度思考/推理模型（如 DeepSeek-R1、GLM-Thinking 等包含 reasoning_content 的模型）。"""
     first = _ai_first_choice(result)
     message = first.get('message')
     if not isinstance(message, dict):
         raise _AIRequestError('invalid', 'AI 响应缺少 message')
     content = message.get('content')
     if not isinstance(content, str) or not content.strip():
+        reasoning = message.get('reasoning_content')
+        if isinstance(reasoning, str) and reasoning.strip():
+            return reasoning.strip()
         raise _AIRequestError('invalid', 'AI 返回为空')
     return content.strip()
 
@@ -6400,22 +6723,37 @@ def ai_complete_words(word_objs):
 
 
 def resolve_ai_endpoint(base_url, endpoint):
-    """拼接 OpenAI 兼容请求地址；endpoint 为完整 URL 时优先使用"""
-    if endpoint and endpoint.strip():
-        return endpoint.strip()
-    return base_url.rstrip('/') + '/chat/completions'
+    """拼接 OpenAI 兼容请求地址；自动适配 Base URL 与完整 Chat Completions 端点"""
+    ep = (endpoint or '').strip()
+    if ep:
+        if not ep.endswith('/chat/completions'):
+            ep = ep.rstrip('/') + '/chat/completions'
+        return ep
+    bu = (base_url or '').strip()
+    if bu:
+        if not bu.endswith('/chat/completions'):
+            bu = bu.rstrip('/') + '/chat/completions'
+        return bu
+    return 'https://api.openai.com/v1/chat/completions'
 
 
 def _open_ai_request(request, timeout, cfg):
+    if cfg.get('desktop_remote_ref'):
+        from ..desktop_cloud import open_web_ai_request
+
+        return open_web_ai_request(cfg['desktop_remote_ref'], json.loads(request.data), timeout)
     if getattr(settings, 'SERVER_MODE', False):
         from accounts.ai_gateway import open_ai_request
 
         return open_ai_request(request, timeout, cfg)
+    if getattr(settings, 'FROZEN', False):
+        from ..desktop_cloud import open_local_model_request
+        return open_local_model_request(request, timeout)
     return urllib.request.urlopen(request, timeout=timeout)
 
 
 def _model_has_key(m):
-    return bool(m.shared_model_id or m.api_key_encrypted or m.api_key)
+    return bool(m.shared_model_id or getattr(m, 'grant_id', None) or m.api_key_encrypted or m.api_key)
 
 
 def _model_plain_key(m):
@@ -6462,20 +6800,67 @@ def serialize_ai_model(m):
         'has_key': _model_has_key(m),
         'context': m.context,
         'vision': m.vision,
-        'enabled': m.enabled,
+        'enabled': m.enabled and _model_available_here(m),
         'is_public': bool(m.shared_model_id),
+        'is_grant': bool(getattr(m, 'grant_id', None)),
+        'is_remote': bool(m.desktop_remote_ref),
     }
 
 
 def _model_configuration(model):
     cfg = serialize_ai_model(model)
-    if model.shared_model_id:
-        from accounts.ai_gateway import public_endpoint
+    if model.desktop_remote_ref:
+        if not cfg['enabled']:
+            raise ValueError('请在「我的账号」开启网页 AI 模型并刷新列表')
+        cfg.update(api_key='', base_url='', endpoint='', desktop_remote_ref=model.desktop_remote_ref)
+    elif model.shared_model_id:
+        if getattr(settings, 'SERVER_MODE', False):
+            # 服务器端：直接查 SharedModel 表取密钥 → 传给 ai_gateway
+            from accounts.ai_gateway import public_endpoint
+            from accounts.models import SharedModel
 
-        cfg.update(endpoint=public_endpoint(model), api_key='', shared_model_id=model.shared_model_id)
+            plain_key = ''
+            shared = SharedModel.objects.filter(pk=model.shared_model_id).first()
+            if shared and shared.encrypted_key:
+                plain_key = decrypt_secret(shared.encrypted_key)
+            cfg.update(endpoint=public_endpoint(model), api_key='',
+                       shared_model_id=model.shared_model_id)
+        else:
+            # 桌面端：密钥在服务器侧，不本地解析，_open_ai_request 会走云端代理
+            cfg.update(endpoint='', api_key='',
+                       shared_model_id=model.shared_model_id)
+    elif getattr(model, 'grant_id', None):
+        if getattr(settings, 'SERVER_MODE', False):
+            from accounts.ai_gateway import grant_endpoint
+            cfg.update(endpoint=grant_endpoint(model), api_key='',
+                       grant_id=model.grant_id)
+        else:
+            cfg.update(endpoint='', api_key='',
+                       grant_id=model.grant_id)
     else:
         cfg['api_key'] = _model_plain_key(model)
     return cfg
+
+
+def _model_available_here(model):
+    if model.desktop_remote_ref:
+        from ..desktop_cloud import web_ai_enabled
+
+        return web_ai_enabled()
+    if not getattr(settings, 'FROZEN', False):
+        return True
+    from ..desktop_cloud import is_local_model_url
+    return not (model.shared_model_id or model.grant_id) and is_local_model_url(
+        resolve_ai_endpoint(model.base_url, model.endpoint)
+    )
+
+
+def _visible_ai_models(models):
+    from ..desktop_cloud import web_ai_enabled
+
+    if web_ai_enabled():
+        return models.exclude(desktop_remote_ref__isnull=False, enabled=False)
+    return models.filter(desktop_remote_ref=None)
 
 
 def resolve_ai_model(data):
@@ -6491,6 +6876,8 @@ def resolve_ai_model(data):
             raise ValueError('指定的模型不存在，请到「设置 → AI 模型」中重新选择')
         if not m.enabled:
             raise ValueError('该模型已被禁用，请到「设置 → AI 模型」中启用')
+        if not _model_available_here(m):
+            raise ValueError('此模型当前不可用。请检查本机地址，或在「我的账号」开启网页 AI 模型。')
         return _model_configuration(m)
     # 旧版兼容：前端直接传 api_key/base_url/endpoint/model
     if data.get('model') or data.get('api_key') or data.get('base_url') or data.get('endpoint'):
@@ -6509,7 +6896,8 @@ def resolve_ai_model(data):
         if not cfg['model_id']:
             raise ValueError('请填写模型 ID')
         return cfg
-    m = AIModel.objects.filter(enabled=True).order_by('id').first()
+    m = next((model for model in AIModel.objects.filter(enabled=True, desktop_remote_ref=None).order_by('id')
+              if _model_available_here(model)), None)
     if not m:
         raise ValueError('尚未配置 AI 模型，请先到「设置 → AI 模型」中添加并启用一个模型')
     return _model_configuration(m)
@@ -6519,7 +6907,7 @@ def resolve_ai_model(data):
 def api_ai_models(request):
     """AI 模型管理：GET 列表 / POST 新增或更新 / DELETE 删除（配置统一存数据库，设置页管理）"""
     if request.method == 'GET':
-        models = AIModel.objects.select_related('health').all().order_by('-enabled', 'id')
+        models = _visible_ai_models(AIModel.objects.select_related('health')).order_by('-enabled', 'id')
         # 设置页是每次启动都会访问的入口，顺带一次性迁移旧版明文配置。
         for m in models:
             if m.api_key and not m.api_key_encrypted:
@@ -6537,8 +6925,10 @@ def api_ai_models(request):
         if mid:
             try:
                 model = AIModel.objects.filter(id=int(mid))
-                if model.exclude(shared_model_id=None).exists():
-                    return JsonResponse({'error': '公共模型由站主管理'}, status=403)
+                if model.exclude(desktop_remote_ref=None).exists():
+                    return JsonResponse({'error': '请在网页端管理该模型'}, status=403)
+                if model.exclude(shared_model_id=None).exists() or model.exclude(grant_id=None).exists():
+                    return JsonResponse({'error': '公共与专属激励模型由站主管理'}, status=403)
                 model.delete()
             except (ValueError, TypeError):
                 pass
@@ -6555,16 +6945,28 @@ def api_ai_models(request):
             m = AIModel.objects.get(id=int(mid))
         except (AIModel.DoesNotExist, ValueError, TypeError):
             return JsonResponse({'error': '模型不存在'}, status=404)
-        if m.shared_model_id:
-            return JsonResponse({'error': '公共模型由站主管理'}, status=403)
+        if m.desktop_remote_ref:
+            return JsonResponse({'error': '请在网页端管理该模型'}, status=403)
+        if m.shared_model_id or m.grant_id:
+            return JsonResponse({'error': '公共与专属激励模型由站主管理'}, status=403)
     else:
         m = AIModel()
 
+    old_endpoint = resolve_ai_endpoint(m.base_url, m.endpoint) if m.pk else None
     m.provider = (data.get('provider') or 'custom').strip() or 'custom'
     m.model_id = (data.get('model_id') or '').strip()
     m.display_name = (data.get('display_name') or '').strip()
     m.base_url = (data.get('base_url') or 'https://api.openai.com/v1').strip()
     m.endpoint = (data.get('endpoint') or '').strip()
+    if not _model_available_here(m):
+        return JsonResponse({'error': '请输入本机模型地址，例如 http://127.0.0.1:11434/v1'}, status=400)
+    if (getattr(settings, 'SERVER_MODE', False) and old_endpoint and _model_has_key(m)
+            and not (data.get('api_key') or '').strip()):
+        from accounts.ai_gateway import validate_key_target
+        try:
+            validate_key_target(old_endpoint, resolve_ai_endpoint(m.base_url, m.endpoint))
+        except ValueError as error:
+            return JsonResponse({'error': str(error)}, status=400)
     # 仅当请求显式带 api_key 时才改密钥；留空且模型已有密钥 = 不修改（启停等操作不受影响）
     if 'api_key' in data:
         plain_key = (data.get('api_key') or '').strip()
@@ -6579,6 +6981,304 @@ def api_ai_models(request):
         return JsonResponse({'error': '请填写模型 ID'}, status=400)
     m.save()
     return JsonResponse({'success': True, 'model': serialize_ai_model(m)})
+
+
+@require_http_methods(['GET', 'POST', 'DELETE'])
+def api_token_grant_apply(request):
+    """用户在设置页申请加入专属 Token 激励计划 / 查看申请状态 / 撤回申请"""
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': '请先登录。'}, status=401)
+    if not getattr(settings, 'SERVER_MODE', False):
+        return JsonResponse({'error': '单机模式无需申请。'}, status=400)
+
+    from accounts.auth import lock_current_account
+    from accounts.models import Account, TokenGrantApplication
+    account = Account.objects.filter(user_id=request.user.pk, deleted_at__isnull=True).first()
+    if not account:
+        return JsonResponse({'error': '用户账号未找到。'}, status=404)
+
+    if request.method == 'GET':
+        app = account.grant_applications.order_by('-created_at').first()
+        active_grants = account.token_grants.filter(enabled=True)
+        return JsonResponse({
+            'success': True,
+            'has_grant': active_grants.exists(),
+            'grant_count': active_grants.count(),
+            'application': {
+                'id': app.pk,
+                'status': app.status,
+                'status_display': app.get_status_display(),
+                'reason': app.reason,
+                'created_at': app.created_at.strftime('%Y-%m-%d %H:%M'),
+            } if app else None,
+        })
+
+    if request.method == 'POST':
+        try:
+            data = json.loads(request.body)
+        except Exception:
+            data = request.POST
+        reason = (data.get('reason') or '').strip()[:1000]
+
+        with transaction.atomic():
+            account = lock_current_account(request)
+            if account.token_grants.filter(enabled=True).exists():
+                return JsonResponse({'error': '您已拥有正在生效的专属激励 Token，无需重复申请。'}, status=400)
+            app = account.grant_applications.filter(status=TokenGrantApplication.Status.PENDING).first()
+            if app:
+                app.reason = reason
+                app.save(update_fields=['reason'])
+            else:
+                app = account.grant_applications.create(reason=reason, status=TokenGrantApplication.Status.PENDING)
+        return JsonResponse({
+            'success': True,
+            'message': '专属 Token 激励申请已提交，请等待管理员核对审核。',
+            'application': {
+                'id': app.pk,
+                'status': app.status,
+                'status_display': app.get_status_display(),
+                'reason': app.reason,
+                'created_at': app.created_at.strftime('%Y-%m-%d %H:%M'),
+            }
+        })
+
+    if request.method == 'DELETE':
+        deleted, _ = account.grant_applications.filter(status=TokenGrantApplication.Status.PENDING).delete()
+        return JsonResponse({
+            'success': True,
+            'message': '已撤回专属 Token 激励申请。' if deleted else '暂无可撤回的申请。'
+        })
+
+
+@require_http_methods(['POST'])
+def api_token_grant_cancel(request):
+    """用户自主取消/放弃专属激励 Token"""
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': '请先登录。'}, status=401)
+    if not getattr(settings, 'SERVER_MODE', False):
+        return JsonResponse({'error': '单机模式不支持此操作。'}, status=400)
+
+    from accounts.models import Account
+    from accounts.ai_gateway import sync_user_grants
+
+    account = Account.objects.filter(user_id=request.user.pk, deleted_at__isnull=True).first()
+    if not account:
+        return JsonResponse({'error': '用户账号未找到。'}, status=404)
+
+    try:
+        data = json.loads(request.body)
+    except Exception:
+        data = request.POST
+
+    grant_id = data.get('grant_id')
+    if grant_id:
+        grant = account.token_grants.filter(pk=grant_id).first()
+        if grant:
+            grant.delete()
+    else:
+        account.token_grants.all().delete()
+
+    sync_user_grants()
+    return JsonResponse({'success': True, 'message': '已成功取消专属 Token。'})
+
+
+def mask_username(username: str) -> str:
+    if not username:
+        return '匿名学习者'
+    if len(username) <= 2:
+        return username[0] + '*'
+    return username[:2] + '***' + username[-1]
+
+
+@require_http_methods(['GET'])
+def api_user_messages(request):
+    """获取用户的消息通知（包含管理员对反馈的回复、专属 Token 申请审核回复）及全站公开留言板"""
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': '请先登录。'}, status=401)
+    if not getattr(settings, 'SERVER_MODE', False):
+        return JsonResponse({'error': '单机模式不支持消息中心。'}, status=400)
+
+    from accounts.feedback import public_feedback
+    from accounts.models import Account, SupportMessage, TokenGrantApplication
+
+    account = Account.objects.filter(user_id=request.user.pk, deleted_at__isnull=True).first()
+    if not account:
+        return JsonResponse({'error': '用户账号未找到。'}, status=404)
+
+    # 1. 我的消息列表
+    my_messages = []
+    # 留言反馈及管理员回复
+    feedbacks = SupportMessage.objects.filter(account=account).order_by('-created_at')[:30]
+    for fb in feedbacks:
+        my_messages.append({
+            'id': fb.pk,
+            'type': 'feedback',
+            'title': f'留言回复 · {fb.get_category_display()}',
+            'category': fb.category,
+            'category_display': fb.get_category_display(),
+            'body': fb.body,
+            'contact': fb.contact,
+            'is_public': fb.is_public,
+            'admin_reply': fb.admin_reply or '',
+            'has_reply': bool(fb.admin_reply),
+            'replied_at': fb.replied_at.strftime('%Y-%m-%d %H:%M') if fb.replied_at else '',
+            'resolved': fb.resolved_at is not None,
+            'is_read': fb.is_read,
+            'created_at': fb.created_at.strftime('%Y-%m-%d %H:%M'),
+            'sort_time': fb.replied_at or fb.created_at,
+        })
+
+    # 专属 Token 激励计划申请与管理员回复
+    applications = TokenGrantApplication.objects.filter(account=account).order_by('-created_at')[:20]
+    for app in applications:
+        my_messages.append({
+            'id': app.pk,
+            'type': 'token_grant',
+            'title': f'专属 Token 激励申请 · {app.get_status_display()}',
+            'category': 'token_grant',
+            'category_display': '专属Token激励计划',
+            'status': app.status,
+            'status_display': app.get_status_display(),
+            'body': app.reason or '（未填写申请说明）',
+            'admin_reply': app.admin_reply or '',
+            'has_reply': bool(app.admin_reply),
+            'replied_at': app.reviewed_at.strftime('%Y-%m-%d %H:%M') if app.reviewed_at else '',
+            'resolved': app.status != TokenGrantApplication.Status.PENDING,
+            'is_read': app.is_read,
+            'created_at': app.created_at.strftime('%Y-%m-%d %H:%M'),
+            'sort_time': app.reviewed_at or app.created_at,
+        })
+
+    # 排序：按更新/回复时间降序
+    my_messages.sort(key=lambda m: m['sort_time'], reverse=True)
+    for m in my_messages:
+        m.pop('sort_time', None)
+
+    # 未读计数
+    unread_feedback = SupportMessage.objects.filter(
+        account=account, is_read=False
+    ).exclude(admin_reply='').exclude(admin_reply__isnull=True).count()
+    unread_grant = TokenGrantApplication.objects.filter(
+        account=account, is_read=False
+    ).exclude(status=TokenGrantApplication.Status.PENDING).count()
+    unread_count = unread_feedback + unread_grant
+
+    # 2. 全站公开留言板
+    category_filter = request.GET.get('category', '').strip()
+    public_qs = public_feedback()
+    if category_filter and category_filter in SupportMessage.Category.values:
+        public_qs = public_qs.filter(category=category_filter)
+    public_qs = public_qs.order_by('-pk')[:60]
+
+    public_messages = []
+    for item in public_qs:
+        author_username = item.account.user.username if (item.account and item.account.user) else ''
+        public_messages.append({
+            'id': item.pk,
+            'author': mask_username(author_username),
+            'category': item.category,
+            'category_display': item.get_category_display(),
+            'body': item.body,
+            'admin_reply': item.admin_reply or '',
+            'has_reply': bool(item.admin_reply),
+            'replied_at': item.replied_at.strftime('%Y-%m-%d %H:%M') if item.replied_at else '',
+            'created_at': item.created_at.strftime('%Y-%m-%d %H:%M'),
+        })
+
+    return JsonResponse({
+        'success': True,
+        'unread_count': unread_count,
+        'my_messages': my_messages,
+        'public_messages': public_messages,
+        'categories': [{'value': c.value, 'label': c.label} for c in SupportMessage.Category],
+    })
+
+
+@require_http_methods(['POST'])
+def api_user_messages_read(request):
+    """标记消息为已读"""
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': '请先登录。'}, status=401)
+    if not getattr(settings, 'SERVER_MODE', False):
+        return JsonResponse({'error': '单机模式不支持消息中心。'}, status=400)
+
+    from accounts.models import Account, SupportMessage, TokenGrantApplication
+
+    account = Account.objects.filter(user_id=request.user.pk, deleted_at__isnull=True).first()
+    if not account:
+        return JsonResponse({'error': '用户账号未找到。'}, status=404)
+
+    try:
+        data = json.loads(request.body)
+    except Exception:
+        data = request.POST
+
+    msg_type = data.get('type', 'all')
+    msg_id = data.get('id')
+
+    if msg_type == 'feedback' and msg_id:
+        SupportMessage.objects.filter(account=account, pk=msg_id).update(is_read=True)
+    elif msg_type == 'token_grant' and msg_id:
+        TokenGrantApplication.objects.filter(account=account, pk=msg_id).update(is_read=True)
+    else:
+        # 全部标为已读
+        SupportMessage.objects.filter(account=account, is_read=False).update(is_read=True)
+        TokenGrantApplication.objects.filter(account=account, is_read=False).update(is_read=True)
+
+    return JsonResponse({'success': True, 'unread_count': 0})
+
+
+@require_http_methods(['POST'])
+def api_user_messages_post(request):
+    """用户在弹窗内快速提交留言或提问。"""
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': '请先登录。'}, status=401)
+    if not getattr(settings, 'SERVER_MODE', False):
+        return JsonResponse({'error': '单机模式不支持留言。'}, status=400)
+
+    from accounts.models import Account, SupportMessage
+    from accounts.auth import lock_current_account
+
+    try:
+        data = json.loads(request.body)
+    except Exception:
+        data = request.POST
+    if not isinstance(data, dict) or any(
+        not isinstance(data.get(field, ''), str) for field in ('body', 'contact', 'category')
+    ):
+        return JsonResponse({'error': '留言格式无效。'}, status=400)
+
+    body = data.get('body', '').strip()[:3000]
+    if not body:
+        return JsonResponse({'error': '请填写留言或反馈内容。'}, status=400)
+
+    category = data.get('category', SupportMessage.Category.QUESTION)
+    if category not in SupportMessage.Category.values:
+        category = SupportMessage.Category.QUESTION
+
+    contact = (data.get('contact') or '').strip()[:200]
+    is_public = data.get('is_public') is True and category != SupportMessage.Category.EMAIL_ACCESS
+
+    with transaction.atomic():
+        account = lock_current_account(request)
+        cutoff = timezone.now() - timedelta(seconds=30)
+        duplicate = SupportMessage.objects.filter(account=account, created_at__gte=cutoff, body=body)
+        if duplicate.exists():
+            return JsonResponse({'error': '提交过于频繁，请稍后再试。'}, status=429)
+
+        msg = SupportMessage.objects.create(
+            account=account,
+            category=category,
+            body=body,
+            contact=contact,
+            is_public=is_public,
+        )
+
+    return JsonResponse({
+        'success': True,
+        'message': '留言已提交成功！管理员回复后将在消息中心通知你。',
+        'id': msg.pk,
+    })
 
 
 @require_http_methods(['POST'])
@@ -6891,6 +7591,70 @@ def api_ai_export_pdf(request):
     return FileResponse(buf, content_type='application/pdf',
                         filename='人工审核_%s.pdf' % timezone.localdate().strftime('%Y%m%d'),
                         as_attachment=True)
+
+
+@require_http_methods(['POST'])
+def api_ai_discover_models(request):
+    """通过自定义服务商的 OpenAI 兼容 /models 接口获取模型 ID。"""
+    try:
+        data = json.loads(request.body)
+        if not isinstance(data, dict):
+            raise ValueError
+        address = data.get('address')
+        api_key = data.get('api_key', '')
+        if not isinstance(address, str) or not isinstance(api_key, str):
+            raise ValueError
+        address = address.strip()
+        if len(address) > 2048 or any(ord(ch) < 33 for ch in address) or '\\' in address:
+            raise ValueError
+        parsed = urlsplit(address)
+        port = parsed.port
+        if (parsed.scheme not in ('http', 'https') or not parsed.hostname or port == 0
+                or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment):
+            raise ValueError
+        path = parsed.path.rstrip('/').removesuffix('/chat/completions')
+        if not path.endswith('/models'):
+            path = path.rstrip('/') + '/models'
+        url = parsed._replace(path=path).geturl()
+        headers = build_ai_headers(api_key)
+        req = urllib.request.Request(url, headers=headers, method='GET')
+        # urllib 在桌面模式可能跟随重定向，密钥只发送给输入的地址。
+        authorization = req.get_header('Authorization')
+        if authorization:
+            req.remove_header('Authorization')
+            req.add_unredirected_header('Authorization', authorization)
+    except (ValueError, TypeError, RecursionError):
+        return JsonResponse({'error': '请填写有效的服务地址。'}, status=400)
+
+    max_bytes = 1024 * 1024
+    try:
+        with _open_ai_request(req, 12, {}) as response:
+            raw = response.read(max_bytes + 1)
+    except urllib.error.HTTPError as error:
+        status = error.code
+        error.close()
+        if status in (401, 403):
+            message = '服务商拒绝访问模型列表，请检查 API 密钥。'
+        elif status in (404, 405, 501):
+            message = '该服务未提供兼容的模型列表接口，可以手动填写模型 ID。'
+        else:
+            message = f'服务商返回 HTTP {status}，可以手动填写模型 ID。'
+        return JsonResponse({'error': message}, status=502)
+    except (OSError, ValueError, http.client.HTTPException):
+        return JsonResponse({'error': '无法获取模型列表，请检查地址或手动填写模型 ID。'}, status=502)
+
+    try:
+        payload = json.loads(raw) if len(raw) <= max_bytes else None
+        if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
+            raise ValueError
+        limit = AIModel._meta.get_field('model_id').max_length
+        ids = {
+            item['id'].strip() for item in payload['data']
+            if isinstance(item, dict) and isinstance(item.get('id'), str) and 0 < len(item['id'].strip()) <= limit
+        }
+    except (ValueError, RecursionError):
+        return JsonResponse({'error': '模型列表格式不兼容，可以手动填写模型 ID。'}, status=502)
+    return JsonResponse({'success': True, 'models': sorted(ids, key=lambda value: (value.casefold(), value))})
 
 
 @require_http_methods(['POST'])
@@ -9986,15 +10750,16 @@ def _resolve_pos_learning_model_id(data=None):
     explicit = data.get('model_id')
     if explicit:
         try:
-            return AIModel.objects.get(id=int(explicit), enabled=True).id
+            model = _visible_ai_models(AIModel.objects.filter(enabled=True)).get(id=int(explicit))
+            return model.id
         except (AIModel.DoesNotExist, ValueError, TypeError):
             return None
     settings_obj = UserSettings.get_settings()
     for field in ('pos_learning_model_id', 'review_model_id'):
         mid = getattr(settings_obj, field, None)
-        if mid and AIModel.objects.filter(id=mid, enabled=True).exists():
+        if mid and _visible_ai_models(AIModel.objects.filter(id=mid, enabled=True)).exists():
             return mid
-    first = AIModel.objects.filter(enabled=True).order_by('id').first()
+    first = AIModel.objects.filter(enabled=True, desktop_remote_ref=None).order_by('id').first()
     return first.id if first else None
 
 
@@ -10349,53 +11114,62 @@ def api_pos_grade(request):
 
     is_pending = result == 'pending_review'
 
-    # 保存/更新作答记录
-    if attempt is None:
-        attempt = PosLearningAttempt.objects.create(
-            word=word, target_pos=str(question.get('target_pos') or '')[:20],
-            question_type=qtype, question=question,
-            user_answer=answer, result=result, judged_by=judged_by, feedback=feedback,
-            pending_review=is_pending, reason_code=reason_code if is_pending else '')
-    else:
-        attempt.user_answer = answer
-        attempt.result = result
-        attempt.judged_by = judged_by
-        attempt.feedback = feedback
-        attempt.pending_review = is_pending
-        attempt.reason_code = reason_code if is_pending else ''
-        attempt.save(update_fields=['user_answer', 'result', 'judged_by', 'feedback',
-                                    'pending_review', 'reason_code'])
+    session_key = _ensure_session_key(request) if is_pending else ''
+    with transaction.atomic(using=learning_db()):
+        if attempt is not None:
+            attempt = PosLearningAttempt.objects.select_for_update().get(pk=attempt.pk)
+            if attempt.result:
+                return JsonResponse({
+                    'success': True, 'result': attempt.result, 'judged_by': attempt.judged_by,
+                    'feedback': attempt.feedback, 'reason_code': attempt.reason_code, 'idempotent': True,
+                })
+        # 保存/更新作答记录
+        if attempt is None:
+            attempt = PosLearningAttempt.objects.create(
+                word=word, target_pos=str(question.get('target_pos') or '')[:20],
+                question_type=qtype, question=question,
+                user_answer=answer, result=result, judged_by=judged_by, feedback=feedback,
+                pending_review=is_pending, reason_code=reason_code if is_pending else '')
+        else:
+            attempt.user_answer = answer
+            attempt.result = result
+            attempt.judged_by = judged_by
+            attempt.feedback = feedback
+            attempt.pending_review = is_pending
+            attempt.reason_code = reason_code if is_pending else ''
+            attempt.save(update_fields=['user_answer', 'result', 'judged_by', 'feedback',
+                                        'pending_review', 'reason_code'])
 
-    if is_pending:
-        # 待复核：只保存作答与题面供后续补判/人工改判，绝不写错误事件与进度
-        pending = _get_or_create_pending_judgment(
-            word, 'pos_open', answer,
-            question={'type': qtype,
-                      'target_pos': str(question.get('target_pos') or '')[:20],
-                      'prompt': str(question.get('prompt') or '')[:300],
-                      'reference': str(question.get('reference') or '')[:300]},
-            mode='pos_open', source='pos', reason_code=reason_code, attempt=attempt,
-            dedupe_key=_pending_dedupe_key(
-                'pos_open', 'pos', 'pos_open', word.id, _ensure_session_key(request)))
-        return JsonResponse({
-            'success': True, 'attempt_id': attempt.id, 'result': 'pending_review',
-            'judged_by': judged_by, 'feedback': feedback,
-            'reason_code': reason_code, 'pending_id': pending.id,
-        })
-
-    # 仅最终确认的 wrong 写错误事件（服务端唯一写入点），与背诵/考试错题同口径
-    if result == 'wrong':
-        _apply_wrong_progress(word)
-        _record_study(
-            word, 'meaning_wrong', {'source': 'pos'},
-            mode=f'pos_{qtype}', mistake_type='pos',
-            error_detail={
-                'target_pos': str(question.get('target_pos') or '')[:20],
-                'question_type': qtype,
-                'user_answer': answer[:200],
-                'correct': str(question.get('answer') or question.get('reference') or '')[:200],
-                'judged_by': judged_by,
+        if is_pending:
+            # 待复核：只保存作答与题面供后续补判/人工改判，绝不写错误事件与进度
+            pending = _get_or_create_pending_judgment(
+                word, 'pos_open', answer,
+                question={'type': qtype,
+                          'target_pos': str(question.get('target_pos') or '')[:20],
+                          'prompt': str(question.get('prompt') or '')[:300],
+                          'reference': str(question.get('reference') or '')[:300]},
+                mode='pos_open', source='pos', reason_code=reason_code, attempt=attempt,
+                dedupe_key=_pending_dedupe_key(
+                    'pos_open', 'pos', 'pos_open', word.id, session_key))
+            return JsonResponse({
+                'success': True, 'attempt_id': attempt.id, 'result': 'pending_review',
+                'judged_by': judged_by, 'feedback': feedback,
+                'reason_code': reason_code, 'pending_id': pending.id,
             })
+
+        # 仅最终确认的 wrong 写错误事件（服务端唯一写入点），与背诵/考试错题同口径
+        if result == 'wrong':
+            _apply_wrong_progress(word)
+            _record_study(
+                word, 'meaning_wrong', {'source': 'pos'},
+                mode=f'pos_{qtype}', mistake_type='pos',
+                error_detail={
+                    'target_pos': str(question.get('target_pos') or '')[:20],
+                    'question_type': qtype,
+                    'user_answer': answer[:200],
+                    'correct': str(question.get('answer') or question.get('reference') or '')[:200],
+                    'judged_by': judged_by,
+                })
 
     return JsonResponse({
         'success': True, 'attempt_id': attempt.id, 'result': result,
@@ -11213,7 +11987,7 @@ def api_error_patterns_ai_analysis(request):
     model_pk = settings_obj.review_model_id
     if not model_pk:
         # 回退到第一个启用的模型
-        model_pk = AIModel.objects.filter(enabled=True).values_list('id', flat=True).first()
+        model_pk = AIModel.objects.filter(enabled=True, desktop_remote_ref=None).values_list('id', flat=True).first()
     
     if not model_pk:
         return JsonResponse({'success': False, 'error': '请先在设置中配置 AI 模型'})
@@ -11307,50 +12081,3 @@ def api_error_patterns_ai_analysis(request):
             'success': False,
             'error': f'AI 分析失败: {str(e)[:100]}',
         })
-
-
-def api_achievements(request):
-    """获取用户成就列表"""
-    from words.achievements import get_user_achievements, get_recent_achievements
-    
-    # 获取或创建匿名用户（使用固定 ID）
-    from django.contrib.auth.models import User
-    user = _request_user(request)
-    if user is None:
-        user, _ = User.objects.get_or_create(id=1, defaults={'username': 'local_user', 'is_active': False})
-    
-    all_achievements = get_user_achievements(user)
-    recent = get_recent_achievements(user, limit=5)
-    
-    unlocked_count = sum(1 for a in all_achievements if a['unlocked'])
-    total_count = len(all_achievements)
-    
-    return JsonResponse({
-        'success': True,
-        'unlocked_count': unlocked_count,
-        'total_count': total_count,
-        'recent': [
-            {
-                'key': a.achievement.key,
-                'name': a.achievement.name,
-                'description': a.achievement.description,
-                'icon': a.achievement.icon,
-                'category': a.achievement.category,
-                'unlocked_at': a.unlocked_at.isoformat() if a.unlocked_at else None,
-            }
-            for a in recent
-        ],
-        'all': [
-            {
-                'key': a['achievement'].key,
-                'name': a['achievement'].name,
-                'description': a['achievement'].description,
-                'icon': a['achievement'].icon,
-                'category': a['achievement'].category,
-                'threshold': a['achievement'].threshold,
-                'unlocked': a['unlocked'],
-                'unlocked_at': a['unlocked_at'].isoformat() if a['unlocked_at'] else None,
-            }
-            for a in all_achievements
-        ],
-    })

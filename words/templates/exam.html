@@ -329,6 +329,10 @@ function renderQuestion() {
   document.getElementById('examNextBtn').innerHTML = examCurrent === total - 1
     ? '交卷 <i class="ph ph-paper-plane-tilt"></i>'
     : '下一题 <i class="ph ph-arrow-right"></i>';
+  if (window.VocabUI) {
+    VocabUI.retriggerAnim(main, 'exam-prompt-anim');
+    VocabUI.retriggerAnim(optsEl, 'exam-options-anim');
+  }
   renderNavigator();
 }
 

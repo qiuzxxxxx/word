@@ -1,5 +1,6 @@
 import secrets
 from datetime import timedelta
+from unicodedata import category
 
 from django import forms
 from django.contrib import messages
@@ -11,9 +12,12 @@ from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.views.decorators.debug import sensitive_post_parameters
-from django.views.decorators.http import require_http_methods, require_safe
+from django.views.decorators.http import require_http_methods, require_POST
 
-from .auth import lock_current_account
+from words.achievements import describe_achievement, get_worn_achievement
+
+from .auth import lock_current_account, revoke_desktop_sessions
+from .avatars import avatar_version
 from .models import Account, AccountEmailCode, EmailCode, MailLimit
 from .registration import (
     VERIFICATION_TTL_MINUTES, notify_account_change, registration_ready, reserve_mail_capacity, send_verification,
@@ -25,6 +29,26 @@ NEW_EMAIL = AccountEmailCode.Purpose.NEW
 CODE_LIFETIME = timedelta(minutes=VERIFICATION_TTL_MINUTES)
 RESEND_INTERVAL = timedelta(seconds=60)
 CODE_ERROR = '验证码错误、已失效或已达到尝试上限。请检查验证码或重新发送。'
+
+
+class NicknameForm(forms.Form):
+    nickname = forms.CharField(label='昵称', max_length=32, required=False)
+
+    def clean_nickname(self):
+        nickname = self.cleaned_data['nickname']
+        if any(category(char) in ('Cc', 'Cs', 'Zl', 'Zp')
+               or '\u202a' <= char <= '\u202e' or '\u2066' <= char <= '\u2069' for char in nickname):
+            raise forms.ValidationError('昵称包含不支持的字符。')
+        return nickname
+
+
+@login_required
+@require_POST
+def revoke_desktop_access(request):
+    with transaction.atomic():
+        revoke_desktop_sessions(lock_current_account(request))
+    messages.success(request, '已撤销所有桌面登录。各设备下次同步时需要重新登录。')
+    return redirect('account_profile')
 
 
 class EmailCodeForm(forms.Form):
@@ -116,9 +140,24 @@ def save_verified_email(account, email):
 
 
 @login_required
-@require_safe
+@require_http_methods(['GET', 'HEAD', 'POST'])
 def profile(request):
-    return render(request, 'account_profile.html', {'account': request.login_account})
+    account = request.login_account
+    form = NicknameForm(initial={'nickname': account.nickname})
+    if request.method == 'POST':
+        form = NicknameForm(request.POST)
+        if form.is_valid():
+            with transaction.atomic():
+                current = lock_current_account(request)
+                current.nickname = form.cleaned_data['nickname']
+                current.save(update_fields=['nickname'])
+            messages.success(request, '昵称已保存。')
+            return redirect('account_profile')
+    awarded_badge = get_worn_achievement(account.pk)
+    return render(request, 'account_profile.html', {
+        'account': account, 'avatar_version': avatar_version(account.pk), 'nickname_form': form,
+        'worn_achievement': describe_achievement(awarded_badge.achievement, awarded_badge) if awarded_badge else None,
+    }, status=400 if form.errors else 200)
 
 
 @login_required
@@ -163,7 +202,7 @@ def email_settings(request):
                     email = new_form.cleaned_data['email']
                     if account.email and email == account.email.lower():
                         new_form.add_error('email', '请输入与当前绑定邮箱不同的地址。')
-                    elif Account.objects.filter(email__iexact=email).exists():
+                    elif Account.objects.filter(email__iexact=email, deleted_at__isnull=True).exists():
                         new_form.add_error('email', '该邮箱已被其他账号使用。')
                     elif sending:
                         queued, send_error = reserve_account_code(request, account, scope, NEW_EMAIL, email, now)
@@ -216,6 +255,7 @@ def password_settings(request):
             if form.is_valid():
                 user = form.save(commit=False)
                 user.save(update_fields=['password'])
+                revoke_desktop_sessions(account)
                 AccountEmailCode.objects.filter(account=account).update(digest='', verified=False)
                 if account.email:
                     EmailCode.objects.filter(email=account.email).update(digest='')

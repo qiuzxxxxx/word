@@ -26,7 +26,7 @@
 
 <!-- 日志列表 -->
 <div class="card">
-  <div class="card-header flex justify-between items-center">
+  <div class="card-header flex justify-between items-center" style="flex-wrap: wrap; gap: 12px;">
     <span>调用明细</span>
     <div class="ws-filter-group">
       <a href="{% url 'words:exam_logs' %}" class="{% if not current_action %}active{% endif %}">全部</a>

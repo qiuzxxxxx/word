@@ -1,0 +1,115 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}学习排行榜 - 驻留集{% endblock %}
+{% block page_title %}学习排行榜{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'css/leaderboard.css' %}?v=7">
+<style>
+  .desktop-lb-wrap { display: flex; flex-direction: column; gap: 16px; }
+  .desktop-lb-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="desktop-lb-wrap">
+  <div class="desktop-lb-head">
+    <div>
+      <h2 style="margin:0;">学习排行榜</h2>
+      <p class="text-sm text-secondary" style="margin:4px 0 0;">与网页端实时共享排名，桌面端与网页端背词均可计入。</p>
+    </div>
+    {% if enabled %}
+    <div style="display:flex; gap:8px;">
+      <a class="btn btn-sm {% if period == 'week' %}btn-primary{% else %}btn-secondary{% endif %}" href="?period=week">本周</a>
+      <a class="btn btn-sm {% if period == 'today' %}btn-primary{% else %}btn-secondary{% endif %}" href="?period=today">今日</a>
+    </div>
+    {% endif %}
+  </div>
+
+  {% if ranking_error %}
+  <div class="card">
+    <p class="text-secondary" style="margin:0;">{{ error_message|default:'排行榜暂时无法加载，请检查网络后重试。' }}</p>
+  </div>
+  {% else %}
+  <div class="card">
+    <div class="flex justify-between items-center" style="flex-wrap:wrap; gap:12px;">
+      <div>
+        <h3 style="margin:0 0 4px;">{% if joined %}你已加入排行榜{% else %}参加排行榜{% endif %}</h3>
+        <p class="text-sm text-secondary" style="margin:0;">
+          {% if joined %}
+            学习时长和新学词数{% if shares_details %}已公开给站内登录用户。{% else %}目前已隐藏，可自行公开。{% endif %}退出后即刻下榜。
+          {% else %}
+            加入后，站内登录用户可以看到你的用户名、头像、当期练词数、新学词数和学习时长。
+          {% endif %}
+        </p>
+      </div>
+      {% if enabled or joined %}
+      <form method="post" style="display:flex; gap:8px; flex-wrap:wrap;">
+        {% csrf_token %}
+        {% if joined %}
+          {% if shares_details %}
+          <button class="btn btn-secondary btn-sm" type="submit" name="action" value="hide_details">隐藏时长和新学词数</button>
+          {% elif enabled %}
+          <button class="btn btn-secondary btn-sm" type="submit" name="action" value="share_details">公开时长和新学词数</button>
+          {% endif %}
+          <button class="btn btn-secondary btn-sm" type="submit" name="action" value="leave">退出排行榜</button>
+        {% else %}
+          <button class="btn btn-primary btn-sm" type="submit" name="action" value="join">加入排行榜</button>
+        {% endif %}
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if enabled %}
+  <div class="card">
+    <div class="flex justify-between items-center" style="margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+      <div>
+        <h3 style="margin:0;">{% if period == 'today' %}今日榜{% else %}本周榜{% endif %}</h3>
+        <p class="text-sm text-secondary" style="margin:4px 0 0;">
+          {{ first_day|date:'n 月 j 日' }}{% if first_day != today %} – {{ today|date:'n 月 j 日' }}{% endif %} · 按去重练词数排名，同分并列。
+        </p>
+      </div>
+      {% if joined %}
+      <span class="portal-pill{% if own_row %} portal-pill--good{% endif %}">
+        {% if own_row %}我的名次 第 {{ own_row.rank }} 名 · {{ own_row.score }} 词{% else %}本期暂无练词记录{% endif %}
+      </span>
+      {% endif %}
+    </div>
+    {% if rows %}
+    <table class="leaderboard-table">
+      <thead><tr><th scope="col">名次</th><th scope="col">用户名</th><th scope="col">练词数</th><th scope="col">新学词数</th><th scope="col">学习时长</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr{% if row.is_self %} class="leaderboard-self"{% endif %}>
+          <td>{{ row.rank }}</td>
+          <th scope="row">
+            <span class="leaderboard-user">
+              <span class="leaderboard-avatar" aria-hidden="true">
+                {% if row.avatar_version %}
+                <img src="/avatars/{{ row.account_id }}/{{ row.avatar_version }}.webp" alt="" width="32" height="32" loading="lazy">
+                {% else %}
+                <i class="ph ph-user-circle"></i>
+                {% endif %}
+              </span>
+              <span>{{ row.username }}{% if row.is_self %} <span class="portal-pill">你</span>{% endif %}</span>
+            </span>
+          </th>
+          <td>{{ row.score }}</td>
+          <td>{{ row.new_words|default_if_none:'—' }}</td>
+          <td>{{ row.study_time }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if ranked_count > limit %}<p class="text-sm text-secondary" style="margin-top:10px;">共 {{ ranked_count }} 人上榜，展示前 {{ limit }} 位。</p>{% endif %}
+    {% else %}
+    <p class="text-secondary" style="margin:0;">本期暂无上榜记录。</p>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="card"><p class="text-secondary" style="margin:0;">排行榜暂未开放。</p></div>
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

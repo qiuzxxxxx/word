@@ -54,16 +54,17 @@
         {% if practice_only %}
         <a href="{% url 'words:today_words' %}" class="session-exit"><i class="ph ph-arrow-left" aria-hidden="true"></i><span>返回复习自选</span></a>
         {% else %}
-        <a href="{% url 'words:learn_start' %}" class="session-exit"><i class="ph ph-arrow-left" aria-hidden="true"></i><span>退出并保存</span></a>
+        <a href="{% url 'words:learn_start' %}" class="session-exit" data-learn-exit><i class="ph ph-arrow-left" aria-hidden="true"></i><span>退出并保存</span></a>
         {% endif %}
       </div>
       <div class="session-center">
         <div class="session-progress-row">
           <span class="text-secondary text-sm" id="progressText">-</span>
-          {% if practice_only %}<span class="badge badge-review">自测 · 不计入正式进度</span>{% else %}<span class="badge badge-learning">{{ mode }}</span>{% endif %}
+          {% if practice_only %}<span class="badge badge-review">自测 · 同步不会的词</span>{% else %}<span class="badge badge-learning">{{ mode }}</span>{% endif %}
         </div>
         <div class="progress-bar" role="progressbar" aria-label="背诵进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progressFill" class="progress-bar-fill" style="width: 0%;"></div></div>
         <input type="range" id="progressSlider" class="learn-progress-slider" min="0" max="1" value="0" step="1" aria-label="拖动跳转单词" title="拖动跳转单词">
+        {% if learn_sync %}<div id="learnSyncStatus" class="text-sm text-secondary" role="status"></div>{% endif %}
       </div>
       <div class="session-header-side session-header-right">
         <span class="session-timer" id="sessionTimer" title="本次用时" aria-label="本次用时">00:00</span>
@@ -157,7 +158,7 @@
     <a href="{% url 'words:today_words' %}" class="btn btn-secondary btn-lg"><i class="ph ph-list-checks"></i> 返回复习自选</a>
   </div>
   {% else %}
-  <a href="{% url 'words:dashboard' %}" class="btn btn-primary btn-lg"><i class="ph ph-house"></i> 返回仪表盘</a>
+  <a href="{% url 'words:dashboard' %}" class="btn btn-primary btn-lg" data-learn-exit><i class="ph ph-house"></i> 返回仪表盘</a>
   {% endif %}
 </div>
 </div>
@@ -168,23 +169,32 @@
 <script src="{% static 'js/word_fav.js' %}?v=1"></script>
 <script src="{% static 'js/assistant.js' %}"></script>
 {{ words_data|json_script:"learn-words-data" }}
+{{ learn_sync|json_script:"learn-sync-config" }}
+{% if learn_sync %}<script src="{% static 'js/learn_resume.js' %}"></script>{% endif %}
 <script>
 (function() {
   var wordsData = JSON.parse(document.getElementById('learn-words-data').textContent);
   var wordCount = wordsData.length;
   var mode = '{{ mode|escapejs }}';
   var checkMode = '{{ check|escapejs }}';
-  // 重复练习（复习自选 · 临时自测）：所有「会/不会」操作只更新页面内临时状态，
-  // 不调用任何写库 API，不写 sessionStorage/localStorage 断点，不上报学习时长。
+  // 重复练习只把「不会」同步到词库，本轮统计与错词队列留在页面内。
   var practiceOnly = {{ practice_only|yesno:'true,false' }};
   var practiceWrongIds = []; // 本轮自测标记「不会」的词（用于「再练错词」）
+  var syncConfig = JSON.parse(document.getElementById('learn-sync-config').textContent);
+  var resumeRequested = /[?&]resume=1(?:&|$)/.test(location.search);
+  var resumeSync = syncConfig ? new LearnResumeSync(syncConfig, '{% url "words:api_learn_resume" %}',
+    document.getElementById('learnSyncStatus'), resumeRequested) : null;
 
   // Restore index from sessionStorage (survives page refresh)；自测模式不恢复也不写入
-  var savedIndex = practiceOnly ? null : window.vocabSessionStorage.getItem('vocab-learn-idx');
-  var currentIndex = (savedIndex !== null) ? parseInt(savedIndex) : 0;
+  var savedIndex = practiceOnly || resumeSync ? null : window.vocabSessionStorage.getItem('vocab-learn-idx');
+  var currentIndex = parseInt(savedIndex, 10) || 0;
   var currentWord = null;
+  var wordView = 0;
   var revealDone = false; // 是否已显示释义
   var checked = false;    // 检测模式下是否已提交判定
+  var checking = false;
+  var marking = false;
+  var webAutoAdvance = {{ server_mode|yesno:'true,false' }};
   var gateStage = 0;      // 高效模式：0=预看 1=拼写默写 2=释义默写
   var gateAllCorrect = true; // 高效模式：本次出现（本遍/本次穿插）是否都一次通过
   var gateWrongCount = 0;  // 高效模式：当前关卡连续答错次数
@@ -196,18 +206,17 @@
   var gateDoneIds = {};             // wordId -> true（全部完成：N 遍 + X 次穿插）
   var gateAnyWrong = {};            // wordId -> 本词历次出现是否答错过
   var gateCountedAs = {};           // wordId -> 'mastered' | 'unknown'（连续遍完成时计入的统计）
-  var gateFlipped = {};             // wordId -> 穿插答错后已把「会」改记「不会」
   var passedThisAppearance = false; // 本次出现的阶段是否已完成（允许前进）
   var gateBaseTotal = wordCount;    // 高效模式进度基于原始单词数，不随穿插副本增加
   var gateBaseIds = {};             // 原始单词 ID 集合，用于过滤旧会话残留状态
-  if (!practiceOnly) try {
+  if (!practiceOnly && !resumeSync) try {
     (JSON.parse(window.vocabSessionStorage.getItem('vocab-learn-gate-ids') || '[]') || []).forEach(function (id) { gateDoneIds[id] = true; });
   } catch (e) {}
   var gateAutoShow = {{ gate_answer_show|yesno:'true,false' }}; // 答错后直接显示答案；否则先自己重试，连错 3 次才显示答案
 
   var counts = { mastered: 0, unknown: 0 };
   // Restore counts so refresh keeps 会/不会统计；自测模式始终从零开始
-  if (!practiceOnly) try {
+  if (!practiceOnly && !resumeSync) try {
     var savedCounts = JSON.parse(window.vocabSessionStorage.getItem('vocab-learn-counts') || 'null');
     if (savedCounts) {
       counts.mastered = savedCounts.mastered || 0;
@@ -215,11 +224,19 @@
     }
   } catch (e) {}
 
-  // —— 跨会话断点续背：?resume=1 时用 localStorage 快照覆盖本次会话（词列表/配置/进度）；自测模式禁用 ——
+  // 网页版读取账号断点或尚未上传的本地进度，桌面版沿用本地断点。
   var RESUME_KEY = 'vocab-learn-resume';
   var resumeSnap = null;
-  if (!practiceOnly && /[?&]resume=1/.test(location.search)) {
-    try { resumeSnap = JSON.parse(window.vocabLocalStorage.getItem(RESUME_KEY) || 'null'); } catch (e) { resumeSnap = null; }
+  if (!practiceOnly && resumeRequested) {
+    if (resumeSync && resumeSync.pending) {
+      resumeSnap = resumeSync.state.local;
+      if (!resumeSnap) { wordsData = []; wordCount = 0; }
+      resumeSync.flush();
+    } else if (syncConfig && syncConfig.revision) {
+      resumeSnap = syncConfig.snapshot ? { ...syncConfig.snapshot, words: wordsData } : null;
+    } else {
+      try { resumeSnap = JSON.parse(window.vocabLocalStorage.getItem(RESUME_KEY) || 'null'); } catch (e) {}
+    }
   }
   if (resumeSnap && Array.isArray(resumeSnap.words) && resumeSnap.words.length) {
     wordsData = resumeSnap.words;
@@ -235,12 +252,9 @@
       counts.unknown = resumeSnap.counts.unknown || 0;
     }
     (resumeSnap.gateDoneIds || []).forEach(function (id) { gateDoneIds[id] = true; });
-    // 同步回 sessionStorage，保证续背后页内刷新不丢
-    window.vocabSessionStorage.setItem('vocab-learn-idx', String(currentIndex));
-    window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
-    persistResume();
-    window.vocabSessionStorage.setItem('vocab-learn-gate-ids', JSON.stringify(Object.keys(gateDoneIds)));
-        persistResume();
+    (resumeSnap.gateWrongIds || []).forEach(function (id) { gateAnyWrong[id] = true; });
+    gateCountedAs = { ...(resumeSnap.gateCountedAs || {}) };
+    if (!resumeSync) window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
   }
 
   // 为高效模式建立稳定的原始单词序号；穿插副本沿用原词序号。
@@ -258,10 +272,12 @@
       word._gateBaseIndex = gateBaseIds[id];
     });
     gateBaseTotal = nextBaseIndex || wordCount;
-    Object.keys(gateDoneIds).forEach(function (id) {
-      if (gateBaseIds[id] === undefined) delete gateDoneIds[id];
+    [gateDoneIds, gateAnyWrong, gateCountedAs].forEach(function (byId) {
+      Object.keys(byId).forEach(function (id) {
+        if (gateBaseIds[id] === undefined) delete byId[id];
+      });
     });
-    if (!practiceOnly) window.vocabSessionStorage.setItem('vocab-learn-gate-ids', JSON.stringify(Object.keys(gateDoneIds)));
+    if (!practiceOnly && !resumeSync) window.vocabSessionStorage.setItem('vocab-learn-gate-ids', JSON.stringify(Object.keys(gateDoneIds)));
   })();
 
   var els = {
@@ -288,27 +304,40 @@
 
   function saveProgress() {
     if (practiceOnly) return; // 自测模式不留任何断点
-    window.vocabSessionStorage.setItem('vocab-learn-idx', currentIndex);
+    if (!resumeSync) window.vocabSessionStorage.setItem('vocab-learn-idx', currentIndex);
     persistResume();
   }
 
   // 断点快照：写入 localStorage 供跨会话「继续上次背诵」（超过 800 词的场次跳过，避免超限）
   function persistResume() {
-    if (practiceOnly) return; // 自测模式不覆盖正式背诵的断点
+    if (practiceOnly || !wordCount) return;
+    var snapshot = {
+      v: 1,
+      ts: Date.now(),
+      mode: mode,
+      checkMode: checkMode,
+      gateRepeats: gateRepeatTotal,
+      gateInterleave: gateInterleaveTotal,
+      words: wordsData.slice(),
+      index: currentIndex,
+      counts: { ...counts },
+      gateDoneIds: Object.keys(gateDoneIds).map(Number),
+      gateWrongIds: Object.keys(gateAnyWrong).map(Number),
+      gateCountedAs: { ...gateCountedAs },
+      position: { stage: gateStage, round: gateRound, wrong: gateWrongCount,
+                  clean: gateAllCorrect, checked: checked || passedThisAppearance }
+    };
+    if (resumeSync) {
+      resumeSync.save(snapshot);
+      if (!resumeRequested) {
+        history.replaceState(history.state, '', '{% url "words:learn_session" %}?resume=1');
+        resumeRequested = true;
+      }
+      return;
+    }
     try {
-      if (wordCount === 0 || wordCount > 800 || wordCount === undefined) { window.vocabLocalStorage.removeItem(RESUME_KEY); return; }
-      window.vocabLocalStorage.setItem(RESUME_KEY, JSON.stringify({
-        v: 1,
-        ts: Date.now(),
-        mode: mode,
-        checkMode: checkMode,
-        gateRepeats: gateRepeatTotal,
-        gateInterleave: gateInterleaveTotal,
-        words: wordsData,
-        index: currentIndex,
-        counts: counts,
-        gateDoneIds: Object.keys(gateDoneIds)
-      }));
+      if (wordCount > 800) { window.vocabLocalStorage.removeItem(RESUME_KEY); return; }
+      window.vocabLocalStorage.setItem(RESUME_KEY, JSON.stringify(snapshot));
     } catch (e) {}
   }
 
@@ -333,10 +362,8 @@
     if (slider && !slider.dataset.dragging) slider.value = currentIndex;
   }
 
-  function doSpeak(text) { window.VOCAB_SPEAK(text); }
-
   function replayAudio() {
-    if (currentWord) doSpeak(currentWord.word || '');
+    if (currentWord) window.VOCAB_SPEAK(currentWord.word);
   }
 
   function escapeHtml(s) {
@@ -571,8 +598,10 @@
     cancel: function () { renderExample(); }
   };
 
-  function renderWord() {
+  function renderWord(position, keepCheckpoint) {
     if (gateAutoTimer) { clearTimeout(gateAutoTimer); gateAutoTimer = null; } // 切换单词时取消自动跳转
+    wordView += 1;
+    checking = false;
     if (currentIndex >= wordCount) {
       showCompletion();
       return;
@@ -620,7 +649,7 @@
       els.wordPhonetic.textContent = '';
       els.wordMeaning.innerHTML = buildMeaningsHtml(currentWord);
       els.wordMeaning.classList.remove('hidden');
-      els.revealBtn.textContent = '显示答案 (空格键)';
+      els.revealBtn.textContent = '显示答案（空框按空格）';
       els.revealBtn.disabled = false;
       els.checkPanel.classList.remove('hidden');
       els.checkHint.textContent = '根据下方中文释义，默写英文单词：';
@@ -651,7 +680,7 @@
     } else if (checkMode === 'meaning') {
       els.wordText.textContent = currentWord.word || '';
       els.wordPhonetic.textContent = currentWord.phonetic_us || '';
-      els.revealBtn.textContent = '显示答案 (空格键)';
+      els.revealBtn.textContent = '显示答案（空框按空格）';
       els.revealBtn.disabled = false;
       els.checkPanel.classList.remove('hidden');
       els.checkHint.textContent = '根据英文单词，写出它的中文意思：';
@@ -665,9 +694,29 @@
       els.checkPanel.classList.add('hidden');
     }
 
+    if (position) {
+      if (checkMode === 'gates') {
+        gateRound = position.round;
+        gateAllCorrect = position.clean;
+        if (position.stage === 1) startGateSpelling(true);
+        if (position.stage === 2) enterMeaningGate(true);
+        gateWrongCount = position.wrong;
+      }
+      if (position.checked) {
+        checked = passedThisAppearance = true;
+        setMarkButtonsEnabled(false);
+        els.checkInput.disabled = true;
+        els.checkSubmitBtn.textContent = '下一词';
+        if (nextBtnEl) nextBtnEl.disabled = false;
+        els.checkResult.className = 'check-result result-correct';
+        els.checkResult.textContent = '已保存本词进度，可继续下一词。';
+      }
+    }
     updateProgress();
-    saveProgress();
-    doSpeak(currentWord.word || '');
+    if (!keepCheckpoint) saveProgress();
+    if (!position || (position.stage === 0 && !position.checked)) {
+      window.VOCAB_SPEAK(currentWord.word, { automatic: true });
+    }
     retriggerCardAnim();
   }
 
@@ -760,30 +809,35 @@
     els.wordExample.classList.remove('hidden');
   }
 
-  function mark(action) {
-    if (!currentWord || checked) return;
-    if (practiceOnly) {
-      // 临时自测：只更新页面内统计与错词清单，不写库、不留断点
-      counts[action] = (counts[action] || 0) + 1;
-      var wi = practiceWrongIds.indexOf(currentWord.id);
-      if (action === 'unknown' && wi === -1) practiceWrongIds.push(currentWord.id);
-      if (action === 'mastered' && wi !== -1) practiceWrongIds.splice(wi, 1); // 改判「会」则从错词移除
-      advance();
-      return;
-    }
-    counts[action] = (counts[action] || 0) + 1;
-    window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
-    persistResume();
-
-    VOCAB_API.post('/api/mark/' + action + '/' + currentWord.id + '/', { source: 'learn', mode: checkMode })
-      .then(function (res) {
+  async function mark(action) {
+    if (!currentWord || checked || checking || marking || resumeSync?.conflict) return;
+    var word = currentWord;
+    var view = wordView;
+    marking = true;
+    try {
+      if (!practiceOnly || action === 'unknown') {
+        var res = await VOCAB_API.post('/api/mark/' + action + '/' + word.id + '/', {
+          source: 'learn', mode: practiceOnly ? 'practice' : checkMode
+        });
+        if (!res || !res.success) throw new Error('标记失败');
         if (res && res.auto_checked) showToast('今日已背诵 30 词，自动打卡成功！', 'success');
         if (res && res.auto_excluded && typeof showToast === 'function') showToast('连续答对 20 次，已自动标记为「永不忘记」！', 'success');
-        advance();
-      })
-      .catch(function (err) {
-        if (typeof showToast === 'function') showToast('标记失败', 'error');
-      });
+      }
+      if (wordView !== view) return;
+      counts[action] = (counts[action] || 0) + 1;
+      if (practiceOnly) {
+        var wi = practiceWrongIds.indexOf(word.id);
+        if (action === 'unknown' && wi === -1) practiceWrongIds.push(word.id);
+        if (action === 'mastered' && wi !== -1) practiceWrongIds.splice(wi, 1);
+      } else {
+        if (!resumeSync) window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
+      }
+      advance();
+    } catch (err) {
+      if (typeof showToast === 'function') showToast('标记失败', 'error');
+    } finally {
+      marking = false;
+    }
   }
 
   function setMarkButtonsEnabled(enabled) {
@@ -842,7 +896,7 @@
   }
 
   function submitCheck() {
-    if (!currentWord || checked) return;
+    if (!currentWord || checked || checking || marking || els.checkSubmitBtn.disabled || resumeSync?.conflict) return;
     // 高效模式预看阶段：点「开始默写」直接进入拼写关，无需输入
     if (checkMode === 'gates' && gateStage === 0) {
       startGateSpelling();
@@ -853,11 +907,19 @@
       if (typeof showToast === 'function') showToast('请先输入答案', 'error');
       return;
     }
+    checking = true;
     els.checkSubmitBtn.disabled = true;
+    var word = currentWord;
+    var view = wordView;
     var url = (checkMode === 'spelling' || (checkMode === 'gates' && gateStage === 1))
-      ? '/api/spelling-check/' + currentWord.id + '/'
-      : '/api/meaning-check/' + currentWord.id + '/';
-    VOCAB_API.post(url, { answer: answer, source: 'learn', mode: checkMode }).then(function (res) {
+      ? '/api/spelling-check/' + word.id + '/'
+      : '/api/meaning-check/' + word.id + '/';
+    VOCAB_API.post(url, {
+      answer: answer, source: 'learn', mode: checkMode,
+      preserve_mastery: checkMode === 'gates' && !!gateAnyWrong[word.id]
+    }).then(function (res) {
+      if (wordView !== view) return;
+      checking = false;
       if (!res || res.success === false || res.error) {
         els.checkSubmitBtn.disabled = false;
         if (typeof showToast === 'function') showToast((res && res.error) || '检测失败，请重试', 'error');
@@ -869,22 +931,26 @@
       }
       checked = true;
       var isPending = res.verdict === 'pending_review';
+      var ok = !isPending && (checkMode === 'spelling' ? res.correct : (res.verdict === 'correct' || res.verdict === 'partial'));
       if (!isPending) {
         // 待复核不判对也不判错：不计入会/不会，避免污染本次学习统计
-        var ok = checkMode === 'spelling' ? res.correct : (res.verdict === 'correct' || res.verdict === 'partial');
         counts[ok ? 'mastered' : 'unknown'] = (counts[ok ? 'mastered' : 'unknown'] || 0) + 1;
-        window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
+        if (!resumeSync) window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
       }
-    persistResume();
+      if (!(webAutoAdvance && ok)) persistResume();
       renderCheckResult(res);
       setMarkButtonsEnabled(false);
       els.checkSubmitBtn.textContent = '下一词';
+      if (webAutoAdvance) els.checkSubmitBtn.disabled = false;
       if (isPending) {
         if (typeof showToast === 'function') showToast('已保存，待 AI 可用后复核', 'success');
       }
       if (res.auto_checked && typeof showToast === 'function') showToast('今日已背诵 30 词，自动打卡成功！', 'success');
       if (res.auto_excluded && typeof showToast === 'function') showToast('连续答对 20 次，已自动标记为「永不忘记」！', 'success');
+      if (webAutoAdvance && ok) advance();
     }).catch(function () {
+      if (wordView !== view) return;
+      checking = false;
       els.checkSubmitBtn.disabled = false;
       if (typeof showToast === 'function') showToast('检测失败，请重试', 'error');
     });
@@ -899,10 +965,11 @@
   }
 
   // 高效模式：三步串联（预看 → 拼写 → 释义），答错必须继续重写直到默写正确
-  function startGateSpelling() {
+  function startGateSpelling(restoring) {
     gateStage = 1;
     els.wordText.textContent = '';          // 隐藏英文，只留中文释义作为默写依据
     els.wordPhonetic.textContent = '';
+    els.wordMeaning.classList.remove('hidden');
     els.checkInput.value = '';
     els.checkInput.disabled = false;
     els.checkSubmitBtn.disabled = false;
@@ -910,10 +977,11 @@
     els.checkHint.innerHTML = gateRoundBadge() + '<span class="gate-badge">第 2/3 步</span> 拼写默写：根据中文释义默写英文单词';
     els.checkInput.placeholder = '输入英文拼写';
     setTimeout(function () { els.checkInput.focus(); }, 60);
+    if (!restoring) persistResume();
   }
 
   // 进入释义默写（拼写默写正确后）
-  function enterMeaningGate() {
+  function enterMeaningGate(restoring) {
     gateStage = 2;
     gateWrongCount = 0;
     els.wordText.textContent = currentWord.word || '';
@@ -928,6 +996,7 @@
     els.checkHint.innerHTML = gateRoundBadge() + '<span class="gate-badge">第 3/3 步</span> 释义默写：根据英文单词写出中文意思';
     els.checkInput.placeholder = '输入中文释义';
     setTimeout(function () { els.checkInput.focus(); }, 60);
+    if (!restoring) persistResume();
   }
 
   // 释义默写通过：v3 连续遍数推进 / 穿插重现收尾
@@ -940,17 +1009,16 @@
     if (isInterleave) {
       // —— 穿插重现 ——
       var k = currentWord.interleave_no;
-      passedThisAppearance = true;
+      checked = passedThisAppearance = true;
       var gateNextBtn = document.getElementById('nextBtn');
       if (gateNextBtn) gateNextBtn.disabled = false;
       var flipNote = '';
-      if (!gateAllCorrect && gateCountedAs[pid] === 'mastered' && !gateFlipped[pid]) {
+      if (!gateAllCorrect && gateCountedAs[pid] === 'mastered') {
         // 穿插出现答错：把已记的「会」改记「不会」
-        gateFlipped[pid] = true;
+        gateCountedAs[pid] = 'unknown';
         counts.mastered = Math.max(0, (counts.mastered || 0) - 1);
         counts.unknown = (counts.unknown || 0) + 1;
-        window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
-    persistResume();
+        if (!resumeSync) window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
         flipNote = '<div>（穿插出现有答错，本词改记「不会」）</div>';
       }
       if (k < gateInterleaveTotal) {
@@ -958,15 +1026,11 @@
         els.checkResult.innerHTML = '<div class="check-result-title">穿插重现 ' + k + '/' + gateInterleaveTotal + ' 通过 ✓ 稍后还会再出现</div>' + flipNote;
       } else {
         gateDoneIds[pid] = true;
-        window.vocabSessionStorage.setItem('vocab-learn-gate-ids', JSON.stringify(Object.keys(gateDoneIds)));
-        persistResume();
+        if (!resumeSync) window.vocabSessionStorage.setItem('vocab-learn-gate-ids', JSON.stringify(Object.keys(gateDoneIds)));
         els.checkResult.className = 'check-result result-correct';
-        els.checkResult.innerHTML = '<div class="check-result-title">本词全部完成：连续 ' + gateRepeatTotal + ' 遍 + ' + gateInterleaveTotal + ' 次穿插 ✓' + ((gateAnyWrong[pid] || gateFlipped[pid]) ? '（最终记入「不会」）' : '') + '</div>';
+        els.checkResult.innerHTML = '<div class="check-result-title">本词全部完成：连续 ' + gateRepeatTotal + ' 遍 + ' + gateInterleaveTotal + ' 次穿插 ✓' + (gateAnyWrong[pid] ? '（最终记入「不会」）' : '') + '</div>';
       }
-      if (res && res.auto_checked && typeof showToast === 'function') showToast('今日已背诵 30 词，自动打卡成功！', 'success');
-      if (res && res.auto_excluded && typeof showToast === 'function') showToast('连续答对 20 次，已自动标记为「永不忘记」！', 'success');
-      if (gateAutoTimer) clearTimeout(gateAutoTimer);
-      gateAutoTimer = setTimeout(function () { gateAutoTimer = null; advance(); }, 900);
+      finishGateWord(res);
       return;
     }
 
@@ -974,10 +1038,13 @@
     if (gateRound < gateRepeatTotal) {
       // 未背满 N 遍：立即开始下一遍（拼写 → 释义），不切走
       gateRound += 1;
+      gateStage = 1;
+      gateWrongCount = 0;
+      persistResume();
       els.checkResult.className = 'check-result result-correct';
       els.checkResult.innerHTML = '<div class="check-result-title">第 ' + (gateRound - 1) + '/' + gateRepeatTotal + ' 遍通过 ✓ 立即开始第 ' + gateRound + ' 遍</div>';
       if (gateAutoTimer) clearTimeout(gateAutoTimer);
-      gateAutoTimer = setTimeout(function () { gateAutoTimer = null; startGateSpelling(); }, 900);
+      gateAutoTimer = setTimeout(function () { gateAutoTimer = null; startGateSpelling(true); }, 900);
       return;
     }
 
@@ -985,29 +1052,39 @@
     passedThisAppearance = true;
     checked = true;
     var verdict = gateAnyWrong[pid] ? 'unknown' : 'mastered';
-    gateCountedAs[pid] = verdict;
-    counts[verdict] = (counts[verdict] || 0) + 1;
-    window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
-    persistResume();
+    var alreadyCounted = gateCountedAs[pid] === 'mastered' || gateCountedAs[pid] === 'unknown';
+    if (!alreadyCounted) {
+      gateCountedAs[pid] = verdict;
+      counts[verdict] = (counts[verdict] || 0) + 1;
+      if (!resumeSync) window.vocabSessionStorage.setItem('vocab-learn-counts', JSON.stringify(counts));
+    }
     var gateNextBtn2 = document.getElementById('nextBtn');
     if (gateNextBtn2) gateNextBtn2.disabled = false;
     if (gateInterleaveTotal > 0) {
-      scheduleInterleave();
+      if (!alreadyCounted && !wordsData.some(function (word) { return word.id === pid && word.interleave_no; })) scheduleInterleave();
       els.checkResult.className = 'check-result';
       els.checkResult.innerHTML = '<div class="check-result-title">连续 ' + gateRepeatTotal + ' 遍完成 ✓ 该词稍后将随机穿插重现 ' + gateInterleaveTotal + ' 次' + (gateAnyWrong[pid] ? '（本词记入「不会」）' : '') + '</div>';
     } else {
       gateDoneIds[pid] = true;
-      window.vocabSessionStorage.setItem('vocab-learn-gate-ids', JSON.stringify(Object.keys(gateDoneIds)));
-        persistResume();
-      if (res && gateAllCorrect) {
+      if (!resumeSync) window.vocabSessionStorage.setItem('vocab-learn-gate-ids', JSON.stringify(Object.keys(gateDoneIds)));
+      if (res && !gateAnyWrong[pid]) {
         renderCheckResult(res);
       } else {
         els.checkResult.className = 'check-result';
         els.checkResult.innerHTML = '<div class="check-result-title">本词背诵完成（连续 ' + gateRepeatTotal + ' 遍）✓' + (gateAnyWrong[pid] ? '（中途有答错，本词记入「不会」）' : '') + '</div>';
       }
     }
+    finishGateWord(res);
+  }
+
+  function finishGateWord(res) {
     if (res && res.auto_checked && typeof showToast === 'function') showToast('今日已背诵 30 词，自动打卡成功！', 'success');
     if (res && res.auto_excluded && typeof showToast === 'function') showToast('连续答对 20 次，已自动标记为「永不忘记」！', 'success');
+    if (webAutoAdvance) {
+      advance();
+      return;
+    }
+    persistResume();
     if (gateAutoTimer) clearTimeout(gateAutoTimer);
     gateAutoTimer = setTimeout(function () { gateAutoTimer = null; advance(); }, 900);
   }
@@ -1053,6 +1130,7 @@
       gateAllCorrect = false;
       gateAnyWrong[currentWord.id] = true;
       gateWrongCount += 1;
+      persistResume();
       if (gateAutoShow || gateWrongCount >= 3) {
         els.checkResult.className = 'check-result result-wrong';
         els.checkResult.innerHTML =
@@ -1073,7 +1151,7 @@
       var pidP = currentWord.id;
       gateCountedAs[pidP] = 'pending';
       gateDoneIds[pidP] = true;
-      window.vocabSessionStorage.setItem('vocab-learn-gate-ids', JSON.stringify(Object.keys(gateDoneIds)));
+      if (!resumeSync) window.vocabSessionStorage.setItem('vocab-learn-gate-ids', JSON.stringify(Object.keys(gateDoneIds)));
       passedThisAppearance = true;
       checked = true;
       setMarkButtonsEnabled(false);
@@ -1099,6 +1177,7 @@
     gateAllCorrect = false;
     gateAnyWrong[currentWord.id] = true;
     gateWrongCount += 1;
+    persistResume();
     var showMeaningAnswer = gateAutoShow || gateWrongCount >= 3;
     els.checkResult.className = 'check-result result-wrong';
     els.checkResult.innerHTML =
@@ -1140,6 +1219,7 @@
   }
 
   function showCompletion() {
+    wordView += 1;
     if (window.VocabStudyTimer) VocabStudyTimer.stop();
     els.wordCard.classList.add('hidden');
     els.completionCard.classList.remove('hidden');
@@ -1149,7 +1229,7 @@
     wordsData.forEach(function (w) { uniq[w.id] = 1; });
     if (practiceOnly) {
       // 自测完成：更新「再练错词」按钮；不清除任何存储（自测从未写入）
-      var msg = '本次自测共 ' + Object.keys(uniq).length + ' 个单词（不计入正式进度）';
+      var msg = '本次自测共 ' + Object.keys(uniq).length + ' 个单词';
       els.completionMsg.textContent = msg;
       var wrongBtn = document.getElementById('practiceRetryWrongBtn');
       var wrongCountEl = document.getElementById('practiceWrongCount');
@@ -1159,10 +1239,14 @@
     }
     var msg = '本次共学习 ' + Object.keys(uniq).length + ' 个单词';
     els.completionMsg.textContent = msg;
-    window.vocabSessionStorage.removeItem('vocab-learn-idx');
-    window.vocabSessionStorage.removeItem('vocab-learn-counts');
-    window.vocabSessionStorage.removeItem('vocab-learn-gate-pass');
-    window.vocabSessionStorage.removeItem('vocab-learn-gate-ids');
+    if (resumeSync) {
+      resumeSync.save(null);
+    } else {
+      window.vocabSessionStorage.removeItem('vocab-learn-idx');
+      window.vocabSessionStorage.removeItem('vocab-learn-counts');
+      window.vocabSessionStorage.removeItem('vocab-learn-gate-pass');
+      window.vocabSessionStorage.removeItem('vocab-learn-gate-ids');
+    }
     try { window.vocabLocalStorage.removeItem('vocab-learn-resume'); } catch (e) {} // 背完清除断点
   }
 
@@ -1187,6 +1271,15 @@
   if (practiceRetryBtn) practiceRetryBtn.addEventListener('click', practiceRetryWrong);
 
   // Button bindings
+  if (resumeSync) document.querySelectorAll('[data-learn-exit]').forEach(function (link) {
+    link.addEventListener('click', async function (event) {
+      if (!resumeSync.pending || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (await resumeSync.flush() || resumeSync.conflict || await appConfirm('进度暂未同步。仍要退出吗？')) {
+        window.location.href = link.href;
+      }
+    });
+  });
   els.revealBtn.addEventListener('click', reveal);
   document.getElementById('speakBtn').addEventListener('click', replayAudio);
   document.getElementById('prevBtn').addEventListener('click', goPrev);
@@ -1195,11 +1288,15 @@
   // 永不忘记：标记后当前词直接跳过，不计入统计（自测模式无此按钮，函数不会触发）
   async function skipWord() {
     if (practiceOnly) return;
-    if (!currentWord || checked) return;
+    if (!currentWord || checked || checking || marking || resumeSync?.conflict) return;
     var w = currentWord;
+    var view = wordView;
     if (!await appConfirm('标记「' + w.word + '」为永不忘记？之后它将不再出现在背诵/复习中。')) return;
+    if (wordView !== view || checked || checking || marking || resumeSync?.conflict) return;
+    marking = true;
     VOCAB_API.post('/api/mark/skip/' + w.id + '/', { source: 'learn', mode: checkMode })
       .then(function (res) {
+        if (wordView !== view) return;
         if (res && res.success) {
           if (typeof showToast === 'function') showToast('已标记「' + w.word + '」为永不忘记', 'success');
           advance();
@@ -1208,7 +1305,10 @@
         }
       })
       .catch(function () {
-        if (typeof showToast === 'function') showToast('标记失败', 'error');
+        if (wordView === view && typeof showToast === 'function') showToast('标记失败', 'error');
+      })
+      .finally(function () {
+        marking = false;
       });
   }
   var skipBtnEl = document.getElementById('skipBtn');
@@ -1218,8 +1318,9 @@
     if (checked) advance(); else submitCheck();
   });
   els.checkInput.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
+      if (e.repeat) return;
       if (checked) advance(); else submitCheck();
     }
   });
@@ -1297,17 +1398,10 @@
       }
       return;
     }
-    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
-    // 高效模式：空格开始默写（会/不会由系统自动判定，数字键不参与）
-    if (checkMode === 'gates') {
-      if (e.code === 'Space' && gateStage === 0) {
-        e.preventDefault();
-        startGateSpelling(); // 预看阶段：空格直接进入拼写默写并聚焦输入框
-      }
-      return;
-    }
+    var spaceAction = checkMode === 'gates' ? (gateStage === 0 ? startGateSpelling : null) : reveal;
+    if (handleStudySpace(e, els.checkInput, spaceAction)) return;
+    if (checkMode === 'gates' || (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA'))) return;
     switch (e.code) {
-      case 'Space': e.preventDefault(); reveal(); break;
       case 'Digit1': case 'Numpad1': e.preventDefault(); mark('mastered'); break;
       case 'Digit2': case 'Numpad2': e.preventDefault(); mark('unknown'); break;
       case 'Digit3': case 'Numpad3': e.preventDefault(); skipWord(); break;
@@ -1321,8 +1415,9 @@
     els.revealBtn.style.display = 'none';
   } else {
     // Clamp index in case it's out of range
-    if (currentIndex >= wordCount) currentIndex = 0;
-    renderWord();
+    if (currentIndex < 0 || currentIndex >= wordCount) currentIndex = 0;
+    var hasCheckpoint = resumeSync && (syncConfig.snapshot || resumeSync.pending);
+    renderWord(resumeSnap && resumeSnap.position, hasCheckpoint);
   }
 })();
 </script>

@@ -1,0 +1,183 @@
+.leaderboard-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 52rem;
+}
+
+.leaderboard-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+
+.leaderboard-notice {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  margin: 0;
+  padding: .55rem .8rem;
+  border-radius: var(--radius-sm);
+  background: var(--c-green-bg);
+  color: var(--c-green-h);
+  font-size: .875rem;
+}
+
+.leaderboard-periods {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+
+.leaderboard-privacy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+
+.leaderboard-privacy > div {
+  flex: 1 1 21rem;
+}
+
+.leaderboard-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: .15rem .6rem;
+  border-radius: 999px;
+  background: var(--c-surface-2);
+  color: var(--c-text-2);
+  font-size: .78rem;
+  white-space: nowrap;
+}
+
+.leaderboard-pill--good {
+  background: var(--c-green-bg);
+  color: var(--c-green-h);
+}
+
+.leaderboard-my-rank { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+
+.leaderboard-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-top: 1rem;
+}
+
+.leaderboard-table th,
+.leaderboard-table td {
+  padding: .65rem .5rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--c-border);
+}
+
+.leaderboard-table thead th {
+  color: var(--c-text-2);
+  font-size: .875rem;
+}
+
+.leaderboard-table tr > :first-child {
+  width: 3.75rem;
+}
+
+.leaderboard-table tr > :nth-child(n + 3) {
+  width: 5.25rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.leaderboard-table tr > :last-child { width: 7rem; }
+
+.leaderboard-table tbody tr {
+  transition: background .16s ease, transform .16s ease;
+}
+
+.leaderboard-table tbody tr:hover {
+  background: var(--c-surface-2);
+}
+
+.leaderboard-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.leaderboard-user {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: .2rem .5rem;
+}
+
+.leaderboard-user-name, .leaderboard-badge { min-width: 0; }
+.leaderboard-badge { grid-column: 2; }
+.leaderboard-badge .achievement-identity { color: var(--c-text-2); font-size: var(--fs-xs); }
+.leaderboard-badge .achievement-art { width: 1.25rem; font-size: .75rem; }
+
+.leaderboard-avatar {
+  display: inline-grid;
+  place-items: center;
+  position: relative;
+  width: 2rem;
+  height: 2rem;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--c-red-bg);
+  color: var(--c-red-deep);
+  font-weight: 400;
+}
+
+.leaderboard-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.leaderboard-self {
+  background: var(--c-surface-2);
+}
+
+.leaderboard-footnote {
+  margin-top: 1rem;
+}
+
+@media (max-width: 520px) {
+  .leaderboard-table th, .leaderboard-table td { padding-inline: .2rem; }
+  .leaderboard-table thead th { font-size: .75rem; white-space: nowrap; }
+  .leaderboard-table tr > :first-child { width: 2rem; }
+  .leaderboard-table tr > :nth-child(n + 3) { width: 3.1rem; }
+  .leaderboard-table tr > :nth-child(4) { width: 3.45rem; }
+  .leaderboard-table tr > :last-child { width: 4.35rem; font-size: .75rem; }
+  .leaderboard-user { gap: .3rem; }
+  .leaderboard-user-name { font-size: .875rem; }
+  .leaderboard-badge { grid-column: 1 / -1; }
+  .leaderboard-avatar { width: 1.5rem; height: 1.5rem; }
+}
+
+@keyframes lbFadeUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: none; }
+}
+
+.leaderboard-wrap > * {
+  animation: lbFadeUp .28s cubic-bezier(.22, 1, .36, 1) both;
+}
+.leaderboard-wrap > *:nth-child(2) { animation-delay: .04s; }
+.leaderboard-wrap > *:nth-child(3) { animation-delay: .08s; }
+.leaderboard-avatar {
+  transition: transform .18s cubic-bezier(.34, 1.56, .64, 1);
+}
+.leaderboard-table tbody tr:hover .leaderboard-avatar {
+  transform: scale(1.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leaderboard-wrap > * { animation: none !important; }
+  .leaderboard-table tbody tr:hover .leaderboard-avatar { transform: none !important; }
+}

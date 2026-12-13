@@ -9,9 +9,10 @@
   <link rel="icon" type="image/png" sizes="32x32" href="{% static 'img/favicon-32x32.png' %}">
   <link rel="icon" type="image/png" sizes="16x16" href="{% static 'img/favicon-16x16.png' %}">
   <link rel="apple-touch-icon" sizes="180x180" href="{% static 'img/apple-touch-icon.png' %}">
-  <link rel="stylesheet" href="{% static 'css/style.css' %}?v=367">
-  <link rel="stylesheet" href="{% static 'css/portal.css' %}?v=5">
+  <link rel="stylesheet" href="{% static 'css/style.css' %}?v=372">
+  <link rel="stylesheet" href="{% static 'css/portal.css' %}?v=10">
   <link rel="stylesheet" href="{% static 'vendor/phosphor/regular/style.css' %}?v=211">
+  {% block portal_head %}{% endblock %}
   {% include 'partials/browser_storage.html' %}
   <script>
     try {
@@ -21,7 +22,7 @@
       }
     } catch (error) {}
   </script>
-  <script defer src="{% static 'js/app.js' %}?v=337"></script>
+  <script defer src="{% static 'js/app.js' %}?v=341"></script>
   <script defer src="{% static 'js/portal.js' %}?v=1"></script>
 </head>
 <body class="portal-page {% block portal_class %}{% endblock %}">
@@ -38,10 +39,14 @@
     {% for message in messages %}<p class="portal-notice portal-notice--success" role="status">{{ message }}</p>{% endfor %}
     {% block portal %}{% endblock %}
   </main>
+  {% include 'partials/web_presence.html' %}
   {% block portal_footer %}{% endblock %}
   {% if has_login_popups %}
     {% if show_web_welcome %}{% include 'partials/privacy_modal.html' %}{% endif %}
     {% include 'partials/web_login_popups.html' %}
+  {% endif %}
+  {% if server_mode and request.user.is_authenticated %}
+    {% include 'partials/message_center_modal.html' %}
   {% endif %}
 </body>
 </html>

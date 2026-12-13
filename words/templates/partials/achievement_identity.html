@@ -1,0 +1,8 @@
+<span class="achievement-identity">
+  {% if badge.art is not None %}
+  <span class="achievement-art has-sprite" data-art="{{ badge.art }}" aria-hidden="true"></span>
+  {% else %}
+  <span class="achievement-art" aria-hidden="true"><i class="ph {{ badge.icon|default:'ph-medal' }}"></i></span>
+  {% endif %}
+  <span>{{ badge.name }}</span>
+</span>

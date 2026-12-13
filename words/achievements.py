@@ -4,9 +4,15 @@
 """
 
 import logging
-from django.utils import timezone
-from django.db.models import Sum, Count, Q, F
 from datetime import timedelta
+from functools import wraps
+
+from django.conf import settings
+from django.db import DatabaseError, transaction
+from django.db.models import Count, Q, Subquery, Sum
+from django.utils import timezone
+
+from accounts.workspaces import learning_db
 
 logger = logging.getLogger(__name__)
 
@@ -34,11 +40,11 @@ DEFAULT_ACHIEVEMENTS = [
      'category': 'words', 'threshold': 2000, 'condition_type': 'words_mastered', 'sort_order': 13},
     
     # 正确率系列
-    {'key': 'accuracy_80', 'name': '准确射手', 'description': '单次学习正确率达到 80%', 'icon': 'ph-target',
+    {'key': 'accuracy_80', 'name': '准确射手', 'description': '最近 24 小时答满 20 次，正确率达到 80%', 'icon': 'ph-target',
      'category': 'accuracy', 'threshold': 80, 'condition_type': 'accuracy_percent', 'sort_order': 20},
-    {'key': 'accuracy_90', 'name': '神准无比', 'description': '单次学习正确率达到 90%', 'icon': 'ph-target',
+    {'key': 'accuracy_90', 'name': '神准无比', 'description': '最近 24 小时答满 20 次，正确率达到 90%', 'icon': 'ph-target',
      'category': 'accuracy', 'threshold': 90, 'condition_type': 'accuracy_percent', 'sort_order': 21},
-    {'key': 'accuracy_100', 'name': '完美无瑕', 'description': '单次学习全部答对（至少 20 词）', 'icon': 'ph-diamond',
+    {'key': 'accuracy_100', 'name': '完美无瑕', 'description': '最近 24 小时至少作答 20 次，全部答对', 'icon': 'ph-diamond',
      'category': 'accuracy', 'threshold': 100, 'condition_type': 'accuracy_perfect', 'sort_order': 22},
     
     # 学习时长系列
@@ -50,6 +56,51 @@ DEFAULT_ACHIEVEMENTS = [
      'category': 'time', 'threshold': 600, 'condition_type': 'study_minutes', 'sort_order': 32},
 ]
 
+BADGE_ART = {
+    'streak_3': (0, '三天里，你一次次回到书桌。坚持就是这样开始的。'),
+    'streak_7': (1, '整整一周，你给学习留出了位置。记住这个适合自己的节奏。'),
+    'streak_30': (2, '三十天的积累很扎实。现在可以停一停，看看自己走了多远。'),
+    'streak_100': (3, '一百次回到书桌，都是你为自己做出的选择。'),
+    'words_100': (4, '你已经掌握了一百词。下次读文章时，留意和它们重逢的时刻。'),
+    'words_500': (5, '五百个词里，曾经看不懂的那些，现在也能慢慢认出来了。'),
+    'words_1000': (6, '一千个词，来自你每次愿意再想一想、再写一遍。'),
+    'words_2000': (7, '两千个词已经积累下来，你可以带着它们去读更长的文章。'),
+    'accuracy_80': (8, '多数答案已经能自己想出来了。剩下的几题，正好告诉你接下来可以练什么。'),
+    'accuracy_90': (9, '你对这些词越来越有把握。换个语境试试，也许会有新的发现。'),
+    'accuracy_100': (10, '这一轮的每次作答都对了。值得为自己高兴一下。'),
+    'time_60': (11, '你已经为学习留出了一个小时。慢慢来，这些时间会一点点积累起来。'),
+    'time_300': (12, '五个小时，来自许多次踏实的练习。也记得给自己留出休息时间。'),
+    'time_600': (13, '十个小时的专注已经留在记录里。按适合自己的节奏继续就好。'),
+}
+
+ANSWER_ACTIONS = ('known', 'unknown', 'spelling_ok', 'spelling_wrong', 'meaning_ok', 'meaning_wrong')
+CORRECT_ACTIONS = ('known', 'spelling_ok', 'meaning_ok')
+
+
+def badge_identity(key, name, icon):
+    art, _ = BADGE_ART.get(key, (None, ''))
+    return {'key': key, 'name': name, 'icon': icon, 'art': art}
+
+
+def describe_achievement(badge, award=None):
+    unlocked_at = award.unlocked_at if award else None
+    return {
+        **badge_identity(badge.key, badge.name, badge.icon),
+        'description': badge.description, 'category': badge.category, 'threshold': badge.threshold,
+        'quote': BADGE_ART.get(badge.key, (None, '这一步已经走到了。按自己的节奏继续吧。'))[1],
+        'unlocked': award is not None,
+        'unlocked_at': unlocked_at.isoformat() if unlocked_at else None,
+        'unlocked_label': timezone.localtime(unlocked_at).strftime('%Y-%m-%d %H:%M') if unlocked_at else None,
+    }
+
+
+def get_worn_achievement(user_id, *, using=None):
+    from .models import UserAchievement, UserSettings
+
+    using = using or learning_db()
+    worn_key = UserSettings.objects.using(using).order_by('pk').values('worn_achievement_key')[:1]
+    return (UserAchievement.objects.using(using).select_related('achievement')
+            .filter(user_id=user_id, achievement__is_active=True, achievement__key=Subquery(worn_key)).first())
 
 def init_default_achievements():
     """初始化默认成就（幂等操作）"""
@@ -65,94 +116,59 @@ def init_default_achievements():
     return created_count
 
 
-def check_and_unlock_achievements(user, progress=None):
-    """检查并解锁用户的新成就
-    
-    Args:
-        user: Django User 对象
-        progress: StudyProgress 对象（可选，用于针对特定单词的检查）
-    
-    Returns:
-        list: 新解锁的 Achievement 对象列表
-    """
-    from words.models import Achievement, UserAchievement, StudyProgress, DailyCheckIn, StudyRecord
-    
-    unlocked = []
-    
-    # 获取用户已解锁的成就 key
-    unlocked_keys = set(
-        UserAchievement.objects.filter(user=user)
-        .values_list('achievement__key', flat=True)
-    )
-    
-    # 获取所有可解锁的成就
-    achievements = Achievement.objects.filter(is_active=True).exclude(key__in=unlocked_keys)
-    
-    # 计算用户统计数据
-    stats = _calculate_user_stats(user)
-    
-    for ach in achievements:
-        if _check_achievement_condition(ach, stats):
-            UserAchievement.objects.create(user=user, achievement=ach)
-            unlocked.append(ach)
-            logger.info(f'User {user} unlocked achievement: {ach.key}')
-    
-    return unlocked
+def check_and_unlock_achievements(user_id, conditions=None, *, historical=False):
+    from words.models import Achievement, UserAchievement
+
+    with transaction.atomic(using=learning_db()):
+        unlocked_ids = UserAchievement.objects.filter(user_id=user_id).order_by().values('achievement_id')
+        candidates = Achievement.objects.filter(is_active=True).exclude(pk__in=unlocked_ids)
+        if conditions is not None:
+            candidates = candidates.filter(condition_type__in=conditions)
+        candidates = list(candidates)
+        if not candidates:
+            return False
+        stats = _calculate_user_stats({badge.condition_type for badge in candidates}, historical)
+        unlocked = False
+        for badge in candidates:
+            if _check_achievement_condition(badge, stats):
+                _, created = UserAchievement.objects.get_or_create(user_id=user_id, achievement_id=badge.pk)
+                unlocked |= created
+        return unlocked
 
 
-def _calculate_user_stats(user):
-    """计算用户统计数据"""
+def _calculate_user_stats(conditions, historical):
     from words.models import StudyProgress, DailyCheckIn, StudyRecord
-    
-    # 连续打卡天数
-    streak = _calculate_streak()
-    
-    # 掌握单词数
-    words_mastered = StudyProgress.objects.filter(status='mastered').count()
-    
-    # 累计学习时长（分钟）
-    total_minutes = DailyCheckIn.objects.aggregate(
-        total=Sum('study_duration')
-    )['total'] or 0
-    total_minutes //= 60  # 秒转分钟
-    
-    # 最近一次学习的正确率
-    latest_session = StudyRecord.objects.filter(
-        created_at__gte=timezone.now() - timedelta(hours=24)
-    ).aggregate(
-        total=Count('id'),
-        correct=Count('id', filter=Q(action__in=['known', 'spelling_ok', 'meaning_ok']))
-    )
-    if latest_session['total'] and latest_session['total'] >= 20:
-        accuracy = round(latest_session['correct'] / latest_session['total'] * 100)
-    else:
-        accuracy = 0
-    
-    return {
-        'streak_days': streak,
-        'words_mastered': words_mastered,
-        'study_minutes': total_minutes,
-        'accuracy_percent': accuracy,
-        'accuracy_perfect': accuracy == 100 and latest_session['total'] >= 20,
-    }
+
+    stats = {}
+    if 'streak_days' in conditions:
+        stats['streak_days'] = _calculate_streak(historical)
+    if 'words_mastered' in conditions:
+        stats['words_mastered'] = StudyProgress.objects.filter(status='mastered').count()
+    if 'study_minutes' in conditions:
+        stats['study_minutes'] = DailyCheckIn.objects.aggregate(seconds=Sum('study_duration', default=0))['seconds'] // 60
+    if {'accuracy_percent', 'accuracy_perfect'} & conditions:
+        recent = StudyRecord.objects.filter(
+            created_at__gte=timezone.now() - timedelta(hours=24), action__in=ANSWER_ACTIONS,
+        ).aggregate(total=Count('pk'), correct=Count('pk', filter=Q(action__in=CORRECT_ACTIONS)))
+        total, correct = recent['total'], recent['correct']
+        stats['accuracy_percent'] = correct * 100 / total if total >= 20 else 0
+        stats['accuracy_perfect'] = total >= 20 and correct == total
+    return stats
 
 
-def _calculate_streak():
-    """计算连续打卡天数"""
+def _calculate_streak(historical):
     from words.models import DailyCheckIn
-    
-    today = timezone.localdate()
-    streak = 0
-    check_date = today
-    
-    while True:
-        if DailyCheckIn.objects.filter(date=check_date, is_checked=True).exists():
-            streak += 1
-            check_date -= timedelta(days=1)
-        else:
+
+    dates = DailyCheckIn.objects.filter(is_checked=True, date__lte=timezone.localdate())
+    expected = timezone.localdate()
+    longest = streak = 0
+    for date in dates.order_by('-date').values_list('date', flat=True).iterator():
+        if date != expected and not historical:
             break
-    
-    return streak
+        streak = streak + 1 if date == expected else 1
+        longest = max(longest, streak)
+        expected = date - timedelta(days=1)
+    return longest
 
 
 def _check_achievement_condition(achievement, stats):
@@ -174,35 +190,17 @@ def _check_achievement_condition(achievement, stats):
     return False
 
 
-def get_user_achievements(user):
-    """获取用户的所有成就（已解锁 + 未解锁）"""
-    from words.models import Achievement, UserAchievement
-    
-    unlocked_map = {
-        ua.achievement_id: ua.unlocked_at
-        for ua in UserAchievement.objects.filter(user=user).select_related('achievement')
-    }
-    
-    achievements = []
-    for ach in Achievement.objects.filter(is_active=True):
-        achievements.append({
-            'achievement': ach,
-            'unlocked': ach.id in unlocked_map,
-            'unlocked_at': unlocked_map.get(ach.id),
-        })
-    
-    # 按已解锁优先，然后按排序
-    achievements.sort(key=lambda x: (not x['unlocked'], x['achievement'].sort_order))
-    
-    return achievements
+def award_after(view, *conditions):
+    @wraps(view)
+    def award(request, *args, **kwargs):
+        response = view(request, *args, **kwargs)
+        if (request.method == 'POST' and getattr(settings, 'SERVER_MODE', False)
+                and request.user.is_authenticated and 200 <= response.status_code < 300):
+            try:
+                if check_and_unlock_achievements(request.user.pk, conditions):
+                    response['X-Vocab-Achievements'] = '1'
+            except DatabaseError:
+                logger.exception('Could not record learning achievements')
+        return response
 
-
-def get_recent_achievements(user, limit=5):
-    """获取用户最近解锁的成就"""
-    from words.models import UserAchievement
-    
-    return list(
-        UserAchievement.objects.filter(user=user)
-        .select_related('achievement')
-        .order_by('-unlocked_at')[:limit]
-    )
+    return award

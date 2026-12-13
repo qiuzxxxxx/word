@@ -1,0 +1,16 @@
+[Unit]
+Description=Remove expired Lexizx activity logs
+
+[Service]
+Type=oneshot
+User=lexizx
+Group=lexizx
+WorkingDirectory=/opt/lexizx
+EnvironmentFile=/etc/lexizx.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+ExecStart=/opt/lexizx-venv/bin/python manage.py prune_activity
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+ReadWritePaths=/var/lib/lexizx

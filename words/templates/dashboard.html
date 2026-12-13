@@ -9,7 +9,7 @@
 
 <!-- 新手引导弹窗 -->
 {% if show_onboarding %}
-<div class="onboarding-modal" id="onboardingModal" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
+<div class="onboarding-modal{% if not privacy_agreed %} hidden{% endif %}" id="onboardingModal" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
   <div class="onboarding-content">
     <div class="onboarding-step" id="onboardingStep1">
       <div class="onboarding-icon">
@@ -109,45 +109,79 @@
 </div>
 {% endif %}
 
-<!-- 每日一句：静态、低干扰、可关闭（不使用自动滚动横幅） -->
-<div class="daily-quote" id="dailyQuote" role="note">
-  <i class="ph ph-sparkle"></i>
-  <span class="daily-quote-text">今天也要<span class="text-red">订正</span>昨天的错</span>
-  <span class="daily-quote-date" id="today-date"></span>
-  <button type="button" class="daily-quote-close" onclick="closeDailyQuote()" aria-label="关闭每日一句"><i class="ph ph-x"></i></button>
-</div>
-
-<!-- 今日学习任务卡：唯一首要任务，首屏最突出 -->
 <section class="section task-section" aria-labelledby="dailyTaskTitle">
-  <div class="card daily-task-card" id="dailyTaskCard"
-       data-new-today="{{ daily_new_done }}"
-       data-new-target="{{ daily_new_target }}"
-       data-review-today="{{ daily_review_done }}"
-       data-review-target="{{ daily_review_target }}"
-       data-learn-url="{% url 'words:learn_start' %}"
-       data-review-url="{% url 'words:review_start' %}">
+  <div class="card daily-task-card">
     <div class="daily-task-main">
-      <span class="daily-task-eyebrow"><i class="ph ph-target"></i> 今日学习任务</span>
-      <h2 class="daily-task-title" id="dailyTaskTitle">开始今日学习</h2>
-      <p class="daily-task-desc" id="dailyTaskDesc">按计划完成今日目标，保持连续打卡</p>
-      <div class="daily-task-meta">
-        <span class="daily-task-chip"><i class="ph ph-stack"></i> <span id="dailyTaskCount">--</span></span>
-        <span class="daily-task-chip"><i class="ph ph-clock"></i> <span id="dailyTaskDuration">约 -- 分钟</span></span>
-        <span class="daily-task-chip"><i class="ph ph-trophy"></i> <span id="dailyTaskBenefit">完成后推进计划</span></span>
-      </div>
-      <div class="progress-bar" style="margin-top: 10px;">
-        <div class="progress-bar-fill progress-fill--red" id="dailyTaskProgress" style="width: 0%;"></div>
-      </div>
+      {% if not total_words %}
+      <h2 class="daily-task-title" id="dailyTaskTitle">从第一组词开始</h2>
+      <p class="daily-task-desc">导入词库后，就可以开始今天的学习。</p>
+      {% elif new_remaining %}
+      <h2 class="daily-task-title" id="dailyTaskTitle">今天还要学 {{ new_remaining }} 个新词</h2>
+      {% elif review_remaining %}
+      <h2 class="daily-task-title" id="dailyTaskTitle">今天还要复习 {{ review_remaining }} 个词</h2>
+      {% else %}
+      <h2 class="daily-task-title" id="dailyTaskTitle">今日目标已达成</h2>
+      {% endif %}
+      {% if plan %}
+      <a class="daily-task-plan" href="{% url 'words:study_plan' %}">{{ plan.name }} · 已掌握 {{ plan_today.mastered }}/{{ plan_today.total_words }} 词{% if plan_today.days_left is not None %} · 距目标 {{ plan_today.days_left }} 天{% endif %}</a>
+      {% else %}
+      <a class="daily-task-plan" href="{% url 'words:study_plan' %}">制定学习计划</a>
+      {% endif %}
     </div>
     <div class="daily-task-action">
-      <a href="{% url 'words:learn_start' %}" class="btn btn-primary btn-lg" id="dailyTaskBtn"><i class="ph ph-play"></i> 开始学习</a>
+      {% if not total_words %}
+      <a href="{% url 'words:word_list' %}" class="btn btn-primary btn-lg">打开词库</a>
+      {% elif new_remaining %}
+      <a href="{% url 'words:learn_start' %}" class="btn btn-primary btn-lg">开始背诵</a>
+      {% elif review_remaining %}
+      <a href="{% url 'words:review_start' %}" class="btn btn-primary btn-lg">开始复习</a>
+      {% else %}
+      <a href="{% url 'words:statistics' %}" class="btn btn-secondary btn-lg">查看学习记录</a>
+      {% endif %}
     </div>
     <div class="daily-task-foot">
-      <span class="stamp stamp-sm">连续打卡 {{ streak }} 天</span>
-      <span class="date-chip" id="today-date-brief"></span>
+      <time datetime="{{ today|date:'Y-m-d' }}">{{ today|date:"Y年n月j日" }}</time>
+      <a class="worn-achievement" href="#achievementsCard" id="wornAchievement" hidden></a>
     </div>
   </div>
 </section>
+
+{% if overnight_recall %}
+<section class="card overnight-recall" aria-labelledby="overnightTitle">
+  <h2 id="overnightTitle" class="card-header">隔夜错词回放</h2>
+  <p class="text-secondary text-sm">昨天卡住的 {{ overnight_recall|length }} 个词，今天还记得吗？先回想，再展开核对。</p>
+  {% for card in overnight_recall %}
+  <details class="recall-item">
+    <summary>
+      <span class="recall-direction">{{ card.direction }}</span>
+      <strong>{{ card.prompt }}</strong>
+      <span class="recall-toggle"><span class="recall-show">核对答案</span><span class="recall-hide">收起答案</span></span>
+    </summary>
+    <dl class="recall-answer">
+      <dt>参考答案</dt><dd>{{ card.answer }}</dd>
+      {% if card.previous %}<dt>昨天的作答</dt><dd>{{ card.previous }}</dd>{% endif %}
+    </dl>
+    {% if card.pair %}
+    <form class="recall-pair">
+      <h3>易混词对照</h3>
+      <p class="text-sm text-secondary">按中文例句选词，再对照英文原句。</p>
+      {% for sentence in card.pair.sentences %}
+      <fieldset data-answer="{{ sentence.word }}">
+        <legend>{{ sentence.example_zh }}</legend>
+        {% for choice in card.pair.choices %}
+        <label><input type="radio" name="sentence-{{ forloop.parentloop.counter }}" value="{{ choice }}" required> <span lang="en">{{ choice }}</span></label>
+        {% endfor %}
+        <p class="pair-feedback" hidden><strong></strong> · <span lang="en">{{ sentence.example_en }}</span></p>
+      </fieldset>
+      {% endfor %}
+      <button type="submit" class="btn btn-secondary btn-sm">核对两句</button>
+      <span class="text-sm" role="status" aria-live="polite"></span>
+    </form>
+    {% endif %}
+  </details>
+  {% endfor %}
+</section>
+{% endif %}
 
 <!-- 次级统计：今日新词 / 复习 / 打卡 / 时长（任务卡下方的次级信息） -->
 <section class="stack" aria-label="今日统计">
@@ -208,90 +242,19 @@
 </div>
 </section>
 
-<section class="stack" aria-label="学习计划与巩固">
-{% if plan %}
-<div class="card">
-  <div class="flex justify-between items-center" style="flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
-    <div class="card-header" style="margin: 0;"><i class="ph ph-calendar-blank text-blue"></i> 当前计划：{{ plan.name }}</div>
-    {% if plan_today.days_left is not None %}
-      <span class="badge badge-review">距目标 {{ plan_today.days_left }} 天</span>
-    {% endif %}
-  </div>
-
-  <!-- 整体进度条 -->
-  <div class="flex justify-between text-sm text-secondary" style="margin-bottom: 6px;">
-    <span>整体进度</span>
-    <span>{{ plan_today.mastered }} / {{ plan_today.total_words }} 词（{{ plan_today.overall_percent }}%）</span>
-  </div>
-  <div class="progress-bar" style="height: 8px; margin-bottom: 16px;">
-    <div class="progress-bar-fill" style="width: {{ plan_today.overall_percent }}%;"></div>
-  </div>
-
-  <!-- 今日双卡片 -->
-  <div class="card-grid" style="margin-bottom: 0;">
-    <div class="stat-card today-task-card">
-      <div class="stat-label"><i class="ph ph-sparkle"></i> 今日新词</div>
-      <div class="stat-value" style="font-size: var(--fs-xl);">
-        {{ plan_today.today_new_done }} <span class="unit">/ {{ plan_today.daily_new_target }}</span>
-      </div>
-      <div class="progress-bar" style="margin: 6px 0;">
-        <div class="progress-bar-fill" style="width: {% widthratio plan_today.today_new_done plan_today.daily_new_target 100 %}%;"></div>
-      </div>
-      <a href="{% url 'words:learn_start' %}" class="btn btn-primary btn-sm" style="width: 100%;">继续背新词 →</a>
-    </div>
-    <div class="stat-card today-task-card">
-      <div class="stat-label"><i class="ph ph-arrow-counter-clockwise"></i> 今日复习</div>
-      <div class="stat-value" style="font-size: var(--fs-xl);">
-        {{ plan_today.today_review_done }} <span class="unit">/ {{ plan_today.daily_review_target }}</span>
-      </div>
-      <div class="progress-bar" style="margin: 6px 0;">
-        <div class="progress-bar-fill" style="width: {% if plan_today.daily_review_target > 0 %}{% widthratio plan_today.today_review_done plan_today.daily_review_target 100 %}{% else %}0{% endif %}%;"></div>
-      </div>
-      <a href="{% url 'words:review_session' %}" class="btn btn-secondary btn-sm" style="width: 100%;">去复习 →</a>
-    </div>
-  </div>
-</div>
-{% else %}
-<div class="card empty-state">
-  <i class="ph ph-calendar-blank"></i>
-  <div class="empty-state-title">还没有学习计划</div>
-  <div class="empty-state-hint">制定一个计划，让每天的学习目标更清晰、更容易坚持</div>
-  <a href="{% url 'words:study_plan' %}" class="btn btn-primary btn-sm">去制定计划</a>
-</div>
-{% endif %}
-
-<!-- 薄弱词提醒：第二层召唤入口（不引入后端新字段） -->
-<div class="card weak-reminder-card">
-  <div class="weak-reminder-main">
-    <span class="stat-icon stat-icon--amber"><i class="ph ph-warning-circle"></i></span>
-    <div>
-      <div class="card-header" style="margin: 0 0 2px;">薄弱词巩固</div>
-      <p class="text-secondary" style="margin: 0;">复习易错词，精准补漏，快速提升正确率</p>
-    </div>
-  </div>
-  <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-    <a href="{% url 'words:weak_words' %}" class="btn btn-secondary btn-sm">去巩固薄弱词 →</a>
-    <a href="{% url 'words:error_patterns' %}" class="btn btn-secondary btn-sm"><i class="ph ph-chart-pie-slice"></i> 错误分析</a>
-  </div>
-</div>
-</section>
-
-<!-- 背诵官阶：由当前已掌握词数即时计算，不写入学习进度 -->
-<section class="stack" aria-label="背诵官阶">
+<!-- 宗室称号按当前词库掌握比例计算 -->
+<section class="stack" aria-label="宗室背诵等级">
   <div class="card recitation-rank-card">
     <div class="recitation-rank-heading">
-      <div>
-        <h2 class="card-header">背诵官阶</h2>
-        <p class="text-secondary recitation-rank-description">按当前已掌握词数晋级；答错已掌握词不会降级。</p>
-      </div>
-      <span class="badge badge-master">{{ recitation_rank.current.grade }}</span>
+      <h2 class="card-header">宗室背诵等级</h2>
+      <p class="text-secondary recitation-rank-description">按当前词库的掌握比例晋级，从奉国中尉逐级升至皇帝。</p>
     </div>
 
     <div class="recitation-rank-summary">
       <div>
         <div class="recitation-rank-name">{{ recitation_rank.current.name }}</div>
         {% if total_words > 0 %}
-        <div class="text-secondary text-sm">累计掌握 {{ mastered_words }} / {{ total_words }} 词</div>
+        <div class="text-secondary text-sm">累计掌握 {{ recitation_rank.mastered_percent }}%（{{ mastered_words }} / {{ total_words }} 词）</div>
         {% else %}
         <div class="text-secondary text-sm">词库尚未初始化</div>
         {% endif %}
@@ -300,67 +263,62 @@
         <div class="text-secondary text-sm recitation-rank-next">导入词库后即可开始晋级</div>
       {% elif recitation_rank.next %}
         <div class="text-secondary text-sm recitation-rank-next">
-          再掌握 <strong>{{ recitation_rank.words_to_next }}</strong> 词，晋升为{{ recitation_rank.next.grade }} {{ recitation_rank.next.name }}
+          再掌握 <strong>{{ recitation_rank.words_to_next }}</strong> 词（到 {{ recitation_rank.next.threshold }}%），即可晋升为{{ recitation_rank.next.name }}
         </div>
       {% else %}
-        <div class="text-secondary text-sm recitation-rank-next">已达到最高官阶</div>
+        <div class="text-secondary text-sm recitation-rank-next">已达到最高背诵等级</div>
       {% endif %}
     </div>
 
     {% if total_words > 0 and recitation_rank.next %}
     <div class="progress-bar recitation-rank-progress" role="progressbar"
-         aria-label="当前官阶晋级进度" aria-valuemin="0" aria-valuemax="100"
+         aria-label="距下一背诵等级的进度" aria-valuemin="0" aria-valuemax="100"
          aria-valuenow="{{ recitation_rank.progress_percent }}"
-         aria-valuetext="已掌握 {{ mastered_words }} 词，下一等级门槛 {{ recitation_rank.next.threshold }} 词">
+         aria-valuetext="已掌握 {{ recitation_rank.mastered_percent }}%，下一等级门槛 {{ recitation_rank.next.threshold }}%">
       <div class="progress-bar-fill" style="width: {{ recitation_rank.progress_percent }}%;"></div>
     </div>
     {% endif %}
 
     <details class="recitation-rank-details">
-      <summary>查看完整官阶表</summary>
-      <div class="table-wrap recitation-rank-table-wrap" tabindex="0" role="region" aria-label="背诵官阶完整列表，可横向滚动">
+      <summary>查看完整等级表</summary>
+      <div class="table-wrap recitation-rank-table-wrap" tabindex="0" role="region" aria-label="宗室背诵等级完整列表，可横向滚动">
         <table class="table recitation-rank-table">
-          <caption>按累计掌握词数划分的背诵官阶</caption>
+          <caption>宗室背诵等级（从高到低）</caption>
           <thead>
             <tr>
-              <th scope="col">累计掌握词数</th>
-              <th scope="col">官职与品级</th>
-              <th scope="col">明代员额参考</th>
+              <th scope="col">所需掌握比例</th>
+              <th scope="col">称号</th>
+              <th scope="col">称号说明</th>
             </tr>
           </thead>
           <tbody>
-            {% for level in recitation_rank.levels %}
+            {% for level in recitation_rank.levels reversed %}
             <tr{% if level.is_current %} class="recitation-rank-current" aria-current="true"{% endif %}>
-              <td>{{ level.range_label }}</td>
-              <th scope="row">{{ level.grade }} {{ level.name }}</th>
+              <td>{{ level.threshold }}%</td>
+              <th scope="row">{{ level.name }}</th>
               <td>{{ level.basis }}</td>
             </tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      <p class="text-secondary text-sm recitation-rank-note">官职品级和设置参考明代官制；实际员额会随时期与地区变化。词数门槛是本软件的晋级规则。</p>
+      <p class="text-secondary text-sm recitation-rank-note">宗室称号取自《皇明祖训·职制》。书中按宗支与世次授封，这里按词库掌握比例晋级。</p>
     </details>
   </div>
 </section>
 
 <!-- 学习成就 -->
-<section class="stack" aria-label="学习成就">
-<div class="card" id="achievementsCard">
-  <div class="flex justify-between items-center" style="margin-bottom: 12px;">
-    <div class="card-header" style="margin: 0; display: flex; align-items: center; gap: 6px;">
-      <i class="ph ph-trophy"></i> 学习成就
-      <span class="text-sm text-secondary" id="achievementCount" style="font-weight: normal; margin-left: 4px;">加载中...</span>
-    </div>
-    <button class="btn btn-secondary btn-sm" onclick="toggleAllAchievements()">查看全部</button>
+<section class="stack" aria-labelledby="achievementsTitle">
+  <div class="card" id="achievementsCard">
+    <header class="achievement-card-head">
+      <h2 class="card-header" id="achievementsTitle"><i class="ph ph-trophy" aria-hidden="true"></i> 学习成就</h2>
+      <span class="text-secondary text-sm" id="achievementCount">加载中…</span>
+      <button class="btn btn-secondary btn-sm" type="button" id="toggleAchievements" aria-expanded="false" aria-controls="achievementGrid">查看全部</button>
+    </header>
+    <p class="text-secondary text-sm achievement-status" id="achievementStatus" role="status"></p>
+    <div class="achievement-tiles" id="recentAchievements"></div>
+    <div class="achievement-collection" id="achievementGrid" hidden></div>
   </div>
-  <div id="recentAchievements" class="flex" style="gap: 12px; flex-wrap: wrap; min-height: 60px;">
-    <div class="text-secondary text-sm">正在加载成就数据...</div>
-  </div>
-  <div id="allAchievements" style="display: none; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--c-border-light);">
-    <div class="achievement-grid" id="achievementGrid"></div>
-  </div>
-</div>
 </section>
 
 <section class="stack" aria-label="趋势与历史记录">
@@ -411,10 +369,10 @@
   </div>
   <div style="display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--c-border-light);">
     {% if master_percent > 0 %}
-    <div style="width: {{ master_percent }}%; background: var(--c-green);" title="会 {{ master_percent }}%"></div>
+    <div class="progress-grow" style="width: {{ master_percent }}%; background: var(--c-green); transition: width .45s ease;" title="会 {{ master_percent }}%"></div>
     {% endif %}
     {% if learning_percent > 0 %}
-    <div style="width: {{ learning_percent }}%; background: var(--c-amber);" title="不会 {{ learning_percent }}%"></div>
+    <div class="progress-grow" style="width: {{ learning_percent }}%; background: var(--c-amber); transition: width .45s ease;" title="不会 {{ learning_percent }}%"></div>
     {% endif %}
   </div>
   <div class="flex text-sm" style="gap: 20px; margin-top: 12px; flex-wrap: wrap;">
@@ -435,7 +393,36 @@
 
 {% block extra_scripts %}
 <script>
+  document.querySelectorAll('.recall-pair').forEach(function (form) {
+    var status = form.querySelector('[role="status"]');
+    var rows = form.querySelectorAll('fieldset');
+    form.addEventListener('change', function () {
+      rows.forEach(function (row) { row.querySelector('.pair-feedback').hidden = true; });
+      status.textContent = '';
+    });
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var score = 0;
+      rows.forEach(function (row) {
+        var answer = row.dataset.answer;
+        var matched = row.querySelector(':checked').value === answer;
+        var feedback = row.querySelector('.pair-feedback');
+        feedback.querySelector('strong').textContent = matched ? '选对了' : '原句用 ' + answer;
+        feedback.hidden = false;
+        if (matched) score++;
+      });
+      status.textContent = '选对 ' + score + ' / ' + rows.length + ' 句';
+    });
+  });
+
   // ===== 新手引导 =====
+  {% if show_onboarding and not privacy_agreed %}
+  document.addEventListener('vocab:privacy-agreed', function () {
+    var modal = document.getElementById('onboardingModal');
+    modal.classList.remove('hidden');
+    modal.querySelector('button').focus();
+  }, { once: true });
+  {% endif %}
   function nextOnboardingStep(step) {
     // 隐藏所有步骤
     document.querySelectorAll('.onboarding-step').forEach(function(el) {
@@ -494,93 +481,6 @@
       if (modal) modal.classList.add('hidden');
     });
   }
-
-  // Today's date in Chinese
-  (function () {
-    var options = { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' };
-    var today = new Date();
-    var dateEl = document.getElementById('today-date');
-    if (dateEl) dateEl.textContent = today.toLocaleDateString('zh-CN', options);
-    var briefEl = document.getElementById('today-date-brief');
-    if (briefEl) briefEl.textContent = today.toLocaleDateString('zh-CN', {
-      year: 'numeric', month: 'long', day: 'numeric'
-    });
-  })();
-
-  // ===== 每日一句：可关闭，当日不再打扰（次日重新显示） =====
-  function closeDailyQuote() {
-    var q = document.getElementById('dailyQuote');
-    if (q) q.hidden = true;
-    try {
-      var d = new Date();
-      var key = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
-      window.vocabLocalStorage.setItem('vocab-daily-quote-closed', key);
-    } catch (e) {}
-  }
-  (function () {
-    try {
-      var d = new Date();
-      var key = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
-      if (window.vocabLocalStorage.getItem('vocab-daily-quote-closed') === key) {
-        var q = document.getElementById('dailyQuote');
-        if (q) q.hidden = true;
-      }
-    } catch (e) {}
-  })();
-
-  // ===== 今日学习任务卡：按「新词优先、其次复习」生成唯一主按钮与预估信息 =====
-  function renderDailyTask() {
-    var card = document.getElementById('dailyTaskCard');
-    if (!card) return;
-    var newT = parseInt(card.dataset.newToday, 10) || 0;
-    var newG = parseInt(card.dataset.newTarget, 10) || 0;
-    var revT = parseInt(card.dataset.reviewToday, 10) || 0;
-    var revG = parseInt(card.dataset.reviewTarget, 10) || 0;
-    var learnUrl = card.dataset.learnUrl;
-    var reviewUrl = card.dataset.reviewUrl;
-
-    var title = document.getElementById('dailyTaskTitle');
-    var desc = document.getElementById('dailyTaskDesc');
-    var count = document.getElementById('dailyTaskCount');
-    var dur = document.getElementById('dailyTaskDuration');
-    var benefit = document.getElementById('dailyTaskBenefit');
-    var btn = document.getElementById('dailyTaskBtn');
-    var bar = document.getElementById('dailyTaskProgress');
-
-    var state, remaining, goal, done, secPerWord, badge;
-    if (newT < newG) {
-      state = 'new';
-      remaining = newG - newT; goal = newG; done = newT;
-      secPerWord = 40;
-      badge = { title: '开始背诵新词', desc: '再完成 ' + remaining + ' 个新词即可达成今日目标',
-                count: '再背 ' + remaining + ' 个新词', benefit: '完成推进计划、保持连续打卡', url: learnUrl, icon: 'ph-stack' };
-    } else if (revT < revG) {
-      state = 'review';
-      remaining = revG - revT; goal = revG; done = revT;
-      secPerWord = 15;
-      badge = { title: '开始今日复习', desc: '再复习 ' + remaining + ' 个旧词即可达成今日目标',
-                count: '再复习 ' + remaining + ' 词', benefit: '巩固记忆、降低遗忘', url: reviewUrl, icon: 'ph-arrows-clockwise' };
-    } else {
-      state = 'done';
-      remaining = 0; goal = Math.max(newG, revG); done = goal;
-      badge = { title: '今日目标已达成', desc: '继续巩固薄弱词，或提前预习明日新词',
-                count: '今日目标完成', benefit: '保持节奏、稳扎稳打', url: reviewUrl, icon: 'ph-check-circle' };
-    }
-
-    if (title) title.textContent = badge.title;
-    if (desc) desc.textContent = badge.desc;
-    if (count) { count.textContent = badge.count; count.parentNode.querySelector('i').className = 'ph ' + badge.icon; }
-    if (benefit) benefit.textContent = badge.benefit;
-    if (btn) { btn.href = badge.url; btn.innerHTML = (state === 'review' || state === 'done' ? '<i class="ph ph-arrows-clockwise"></i> ' : '<i class="ph ph-play"></i> ') + (state === 'new' ? '开始背诵' : (state === 'review' ? '去复习' : '继续巩固')); }
-    if (bar) bar.style.width = Math.min(100, (goal > 0 ? Math.round(done / goal * 100) : 0)) + '%';
-    if (dur) {
-      var minutes = Math.max(1, Math.ceil(remaining * secPerWord / 60));
-      dur.textContent = '约 ' + minutes + ' 分钟';
-    }
-  }
-  renderDailyTask();
-
-  // 打卡已改为自动：每日学习满 {{ checkin_threshold }} 词自动打卡，无需手动操作
 
   // ===== 刷题打卡热力图（GitHub 贡献网格风格）=====
   var heatRangeMonths = 1; // 默认展示 1 个月，可切换 3/6/12 个月
@@ -648,6 +548,7 @@
       // 月份标题：居中于该月区域上方；年份变化时带上年份
       var block = document.createElement('div');
       block.className = 'heatmap-month-block';
+      block.style.setProperty('--heat-idx', idx);
       var titleText = (mo.m + 1) + '月';
       if (idx === 0 || mo.y !== months[idx - 1].y) titleText = mo.y + '年' + titleText;
       var title = document.createElement('div');
@@ -753,7 +654,6 @@
   document.addEventListener('DOMContentLoaded', function () {
     renderCheckinHeatmap();
     updateTodayDuration();
-    loadAchievements();
     // 前台轮询服务端累计值；离开仪表盘时不估算时间。
     setInterval(updateTodayDuration, 30000);
   });
@@ -784,100 +684,18 @@
       .then(function (data) {
         if (!data || !data.success) return;
         var seconds = Math.max(0, Number(data.seconds) || 0);
+        var formatted = formatDuration(seconds);
         el.dataset.seconds = seconds;
-        el.textContent = formatDuration(seconds);
+        if (el.textContent !== formatted) {
+          el.textContent = formatted;
+          el.classList.remove('duration-updated');
+          void el.offsetWidth;
+          el.classList.add('duration-updated');
+        }
       })
       .catch(function () {})
       .then(function () { durationRequestPending = false; });
   }
 
-  // ===== 学习成就 =====
-  async function loadAchievements() {
-    try {
-      const res = await fetch('/api/achievements/?cache=' + Date.now());
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error);
-      
-      document.getElementById('achievementCount').textContent = 
-        `${data.unlocked_count} / ${data.total_count} 已解锁`;
-      
-      const recentEl = document.getElementById('recentAchievements');
-      if (data.recent && data.recent.length > 0) {
-        recentEl.innerHTML = data.recent.map(a => `
-          <div class="achievement-badge unlocked" title="${escapeHtml(a.description)}">
-            <i class="ph ${a.icon}"></i>
-            <span class="achievement-name">${escapeHtml(a.name)}</span>
-          </div>
-        `).join('');
-      } else {
-        recentEl.innerHTML = `
-          <div class="text-secondary text-sm" style="padding: 12px 0;">
-            <i class="ph ph-info"></i> 还没有解锁的成就，继续学习吧！
-          </div>
-        `;
-      }
-      
-      window._allAchievements = data.all;
-    } catch (e) {
-      console.error('Failed to load achievements:', e);
-      document.getElementById('recentAchievements').innerHTML = 
-        '<div class="text-secondary text-sm">加载失败</div>';
-    }
-  }
-  
-  function toggleAllAchievements() {
-    const allEl = document.getElementById('allAchievements');
-    const isHidden = allEl.style.display === 'none';
-    
-    if (isHidden) {
-      allEl.style.display = 'block';
-      renderAchievementGrid();
-    } else {
-      allEl.style.display = 'none';
-    }
-  }
-  
-  function renderAchievementGrid() {
-    const grid = document.getElementById('achievementGrid');
-    if (!window._allAchievements) {
-      grid.innerHTML = '<div class="text-secondary text-sm">加载中...</div>';
-      return;
-    }
-    
-    const categories = {
-      'streak': { label: '连续打卡', icon: 'ph-fire' },
-      'words': { label: '单词数量', icon: 'ph-book-open' },
-      'accuracy': { label: '正确率', icon: 'ph-target' },
-      'time': { label: '学习时长', icon: 'ph-lightning' },
-      'special': { label: '特殊成就', icon: 'ph-star' },
-    };
-    
-    let html = '';
-    for (const [cat, info] of Object.entries(categories)) {
-      const items = window._allAchievements.filter(a => a.category === cat);
-      if (items.length === 0) continue;
-      
-      html += `<div class="achievement-category" style="margin-bottom: 16px;">
-        <div style="font-weight: 600; margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
-          <i class="ph ${info.icon}"></i> ${info.label}
-        </div>
-        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px;">`;
-      
-      for (const a of items) {
-        const unlockedClass = a.unlocked ? 'unlocked' : 'locked';
-        html += `
-          <div class="achievement-badge ${unlockedClass}" title="${escapeHtml(a.description)}">
-            <i class="ph ${a.icon}"></i>
-            <span class="achievement-name">${escapeHtml(a.name)}</span>
-            ${a.unlocked ? '<span class="achievement-check"><i class="ph ph-check"></i></span>' : ''}
-          </div>
-        `;
-      }
-      
-      html += '</div></div>';
-    }
-    
-    grid.innerHTML = html;
-  }
 </script>
 {% endblock %}

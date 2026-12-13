@@ -2,16 +2,36 @@
 {% block title %}我的 · 驻留集{% endblock %}
 {% block account_content %}
 <header class="account-heading">
-  <span class="account-avatar" aria-hidden="true"><i class="ph ph-user-circle"></i></span>
-  <div>
-    <p class="account-muted">用户名</p>
-    <h1>{{ request.user.username }}</h1>
+  {% include 'partials/account_avatar.html' with avatar_account_id=account.pk %}
+  <div class="account-heading-name">
+    <h1>{{ account.nickname|default:request.user.username }}</h1>
+    <p class="account-muted">登录用户名 {{ request.user.username }}</p>
+    <div class="profile-achievement" id="profileWornAchievement" role="group" aria-label="当前佩戴的勋章"{% if not worn_achievement %} hidden{% endif %}>
+      {% if worn_achievement %}
+      {% include 'partials/achievement_identity.html' with badge=worn_achievement only %}
+      {% if worn_achievement.unlocked_at %}<time class="achievement-earned-at" datetime="{{ worn_achievement.unlocked_at }}">获得于 {{ worn_achievement.unlocked_label }}</time>{% endif %}
+      {% endif %}
+    </div>
   </div>
+  <a class="btn btn-secondary" href="{% url 'account_avatar' %}">{% if avatar_version %}更换头像{% else %}上传头像{% endif %}</a>
 </header>
 
 <div class="account-columns">
   <section class="account-panel" aria-labelledby="account-security-title">
     <h2 id="account-security-title">账号与隐私</h2>
+    <form class="account-row" method="post" action="{% url 'account_profile' %}">
+      {% csrf_token %}
+      <i class="ph ph-user-circle" aria-hidden="true"></i>
+      <div class="account-row-content">
+        <label for="{{ nickname_form.nickname.id_for_label }}">昵称</label>
+        <input class="form-input" type="text" name="{{ nickname_form.nickname.name }}"
+               id="{{ nickname_form.nickname.id_for_label }}" maxlength="32"
+               value="{{ nickname_form.nickname.value|default_if_none:'' }}" aria-describedby="nicknameHint">
+        <p class="account-muted" id="nicknameHint">最多 32 个字符，留空则显示用户名。</p>
+        {{ nickname_form.nickname.errors }}
+      </div>
+      <button class="btn btn-secondary" type="submit">保存昵称</button>
+    </form>
     <div class="account-row">
       <i class="ph ph-envelope-simple" aria-hidden="true"></i>
       <div class="account-row-content">
@@ -32,6 +52,16 @@
       </div>
       <a class="btn btn-secondary" href="{% url 'account_password' %}">修改密码</a>
     </div>
+    <div class="account-row">
+      <div>
+        <strong>桌面登录</strong>
+        <p class="account-muted">桌面会话有效期为 7 天。设备遗失时可撤销全部会话，已保存在设备上的学习数据仍可离线使用。</p>
+      </div>
+      <form method="post" action="{% url 'account_revoke_desktop' %}">
+        {% csrf_token %}
+        <button class="btn btn-secondary" type="submit">撤销全部桌面会话</button>
+      </form>
+    </div>
     <div class="account-row" id="account-privacy">
       <i class="ph ph-shield-check" aria-hidden="true"></i>
       <div class="account-row-content">
@@ -51,8 +81,16 @@
     <a class="account-link" href="{% url 'words:statistics' %}">
       <i class="ph ph-trend-up" aria-hidden="true"></i><span>学习统计</span><i class="ph ph-caret-right" aria-hidden="true"></i>
     </a>
+    {% if request.site_state.leaderboard_enabled or account.leaderboard_opt_in %}
+    <a class="account-link" href="{% url 'leaderboard' %}">
+      <i class="ph ph-trophy" aria-hidden="true"></i><span>排行榜 · {% if account.leaderboard_opt_in %}已加入{% else %}未加入{% endif %}</span><i class="ph ph-caret-right" aria-hidden="true"></i>
+    </a>
+    {% endif %}
     <a class="account-link" href="{% url 'words:settings_page' %}">
       <i class="ph ph-gear" aria-hidden="true"></i><span>应用设置</span><i class="ph ph-caret-right" aria-hidden="true"></i>
+    </a>
+    <a class="account-link" href="javascript:void(0)" onclick="openMessageCenterModal()">
+      <i class="ph ph-bell" aria-hidden="true"></i><span>消息中心与公开留言板</span><i class="ph ph-caret-right" aria-hidden="true"></i>
     </a>
     <a class="account-link" href="{% url 'account_feedback' %}">
       <i class="ph ph-chat-circle-text" aria-hidden="true"></i><span>联系管理员</span><i class="ph ph-caret-right" aria-hidden="true"></i>

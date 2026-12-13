@@ -81,11 +81,12 @@ if (editor) {
 }
 
 document.addEventListener('click', async function (event) {
-  const btn = event.target.closest('[data-test-shared-model]');
+  const btn = event.target.closest('[data-test-shared-model], [data-test-incentive-model]');
   if (!btn) return;
-  const pk = btn.dataset.testSharedModel;
+  const isInc = btn.hasAttribute('data-test-incentive-model');
+  const pk = isInc ? btn.dataset.testIncentiveModel : btn.dataset.testSharedModel;
   const url = btn.dataset.testUrl;
-  const statusEl = document.getElementById('testSharedStatus' + pk);
+  const statusEl = document.getElementById((isInc ? 'testIncentiveStatus' : 'testSharedStatus') + pk);
   const token = document.querySelector('[name="csrfmiddlewaretoken"]')?.value;
   btn.disabled = true;
   const origHtml = btn.innerHTML;

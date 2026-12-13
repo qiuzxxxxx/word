@@ -4,3 +4,4 @@ cryptography>=42.0
 gunicorn>=25,<27
 PyJWT>=2.13,<3
 mistune>=3.4,<4
+Pillow>=12.3,<14

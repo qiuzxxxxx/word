@@ -1,0 +1,21 @@
+{% extends 'portal_shell.html' %}
+{% block title %}批量用户管理{% endblock %}
+{% block portal %}
+<section class="portal-panel portal-edit">
+  {% if credentials %}
+    <h1>已创建 {{ credentials|length }} 个账号</h1>
+    <p>请分别交付以下初始密码。离开此页后无法再次查看。</p>
+    <table><thead><tr><th>用户名</th><th>初始密码</th></tr></thead>
+    <tbody>{% for row in credentials %}<tr><td>{{ row.username }}</td><td><code>{{ row.password }}</code></td></tr>{% endfor %}</tbody></table>
+  {% else %}
+    <h1>确认删除 {{ selected|length }} 个账号</h1>
+    <p>这些用户将退出登录，专属 Token 及申请会被清除。学习数据会保留，邮箱可用于重新注册。</p>
+    <form method="post" action="{% url 'control_batch_delete' %}">{% csrf_token %}
+      <ul>{% for account in selected %}<li>{{ account.user.username }}<input type="hidden" name="account_ids" value="{{ account.pk }}"></li>{% endfor %}</ul>
+      <input type="hidden" name="confirmation" value="{{ confirmation }}">
+      <button class="btn portal-danger">确认删除所列账号</button>
+    </form>
+  {% endif %}
+  <a class="btn btn-secondary" href="{% url 'site_control' %}#users">返回用户管理</a>
+</section>
+{% endblock %}

@@ -1,0 +1,19 @@
+<dialog class="achievement-celebration" id="achievementCelebration" data-url="{% url 'words:api_achievements' %}"
+        aria-labelledby="achievementCelebrationTitle" aria-describedby="achievementCelebrationRule achievementCelebrationDate achievementCelebrationQuote">
+  <button class="achievement-celebration-close" data-achievement-dismiss type="button" aria-label="关闭庆祝">
+    <i class="ph ph-x" aria-hidden="true"></i>
+  </button>
+  <div class="achievement-celebration-content">
+    <div class="achievement-medallion" id="achievementCelebrationArt" aria-hidden="true"></div>
+    <h2 id="achievementCelebrationTitle" tabindex="-1"></h2>
+    <p class="achievement-celebration-rule" id="achievementCelebrationRule"></p>
+    <p class="achievement-celebration-date" id="achievementCelebrationDate" hidden></p>
+    <blockquote class="achievement-celebration-quote" id="achievementCelebrationQuote"></blockquote>
+    <div class="achievement-celebration-picks" id="achievementCelebrationPicks" role="group" aria-label="本次解锁的勋章" hidden></div>
+    <div class="achievement-celebration-actions">
+      <button type="button" class="btn btn-secondary" data-achievement-dismiss>继续学习</button>
+      <button type="button" class="btn btn-primary" id="achievementCelebrateWear"><i class="ph ph-medal" aria-hidden="true"></i> 佩戴到首页</button>
+    </div>
+    <p class="achievement-celebration-status" id="achievementCelebrationStatus" role="status" hidden></p>
+  </div>
+</dialog>

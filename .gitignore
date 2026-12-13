@@ -63,3 +63,4 @@ product/build/
 packaging/
 lexizx-*.tar.gz
 lexizx-*.tar.gz.sha256
+/更新包/

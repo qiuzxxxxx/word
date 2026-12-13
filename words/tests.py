@@ -1,12 +1,18 @@
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
+from email.message import Message
+from unittest import skipIf
 from unittest.mock import patch
+from uuid import uuid4
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from . import desktop_cloud
+from .recitation_levels import get_recitation_level
 from .models import (
     AICallLog,
     AIModel,
@@ -14,6 +20,7 @@ from .models import (
     Cet6TranslationPassage,
     Cet6TranslationPractice,
     DailyCheckIn,
+    DailyArticle,
     DailyPick,
     GeneratedCet6Paper,
     GeneratedCet6Question,
@@ -49,6 +56,312 @@ from .views import (
     _get_or_create_pending_judgment,
     _model_plain_key, _store_model_key,
 )
+
+
+@override_settings(ALLOWED_HOSTS=['testserver'], SECURE_SSL_REDIRECT=False)
+class OvernightRecallTests(TestCase):
+    def setUp(self):
+        if getattr(settings, 'SERVER_MODE', False):
+            from django.contrib.auth import get_user_model
+            from accounts.models import Account
+
+            owner = get_user_model().objects.create_superuser(settings.OWNER_USERNAME, password='recall-test')
+            Account.objects.create(user=owner)
+            response = self.client.post(reverse('owner_login'), {'username': owner.username, 'password': 'recall-test'})
+            self.assertEqual(response.status_code, 302)
+        self.unit = Unit.objects.create(number=1, name='回想')
+        self.midnight = timezone.make_aware(datetime.combine(timezone.localdate(), datetime.min.time()))
+
+    def record(self, word, action, minutes, **fields):
+        entry, _ = Word.objects.get_or_create(word=word, defaults={'unit': self.unit, 'meanings': '["保留"]'})
+        record = StudyRecord.objects.create(word=entry, action=action, **fields)
+        StudyRecord.objects.filter(pk=record.pk).update(created_at=self.midnight + timedelta(minutes=minutes))
+        return entry
+
+    def test_replays_latest_mistake_per_word_in_original_direction(self):
+        self.record('retain', 'meaning_wrong', -30)
+        self.record('retain', 'spelling_wrong', -1, error_detail={'user_answer': '<b>retian</b>'})
+        self.record('keep', 'meaning_wrong', -2)
+        self.record('save', 'meaning_wrong', -1440)
+        self.record('ignored', 'meaning_wrong', -1441)
+        self.record('today', 'meaning_wrong', 0)
+        self.record('correct', 'meaning_ok', -3)
+        self.record('different-task', 'meaning_wrong', -4, source='pos')
+        excluded = self.record('excluded', 'meaning_wrong', -3)
+        StudyProgress.objects.create(word=excluded, status='mastered', is_excluded=True)
+        page = self.client.get(reverse('words:dashboard'))
+        cards = page.context['overnight_recall']
+        self.assertEqual([(card['prompt'], card['answer']) for card in cards],
+                         [('保留', 'retain'), ('keep', '保留'), ('save', '保留')])
+        self.assertContains(page, '&lt;b&gt;retian&lt;/b&gt;')
+        self.assertEqual(cards[1]['previous'], '')
+        self.assertEqual(StudyRecord.objects.count(), 9)
+
+    def test_confusion_pair_uses_learned_words_and_complete_distinct_examples(self):
+        target = self.record('adapt', 'spelling_wrong', -10, error_detail={'user_answer': ' ADOPT '})
+        target.example_en, target.example_zh = 'She adapted quickly.', '她很快就适应了。'
+        target.save()
+        other = Word.objects.create(unit=self.unit, word='adopt', example_en='They adopted a dog.',
+                                    example_zh='他们收养了一只狗。')
+        url = reverse('words:dashboard')
+        self.assertNotContains(self.client.get(url), '<h3>易混词对照</h3>')
+        progress = StudyProgress.objects.create(word=other, status='learning')
+        page = self.client.get(url)
+        pair = page.context['overnight_recall'][0]['pair']
+        self.assertEqual(pair['choices'], ['adapt', 'adopt'])
+        self.assertCountEqual(pair['sentences'], [target, other])
+        self.assertContains(page, 'She adapted quickly.')
+        self.assertContains(page, other.example_zh)
+        for translation in ['', target.example_zh]:
+            other.example_zh = translation
+            other.save()
+            self.assertNotContains(self.client.get(url), '<h3>易混词对照</h3>')
+        other.example_zh = '他们收养了一只狗。'
+        other.save()
+        progress.is_excluded = True
+        progress.save()
+        self.assertNotContains(self.client.get(url), '<h3>易混词对照</h3>')
+
+    def test_empty_state_and_three_word_limit(self):
+        self.assertNotContains(self.client.get(reverse('words:dashboard')), '隔夜错词回放')
+        for index in range(4):
+            self.record(f'word-{index}', 'meaning_wrong', -index - 1)
+        page = self.client.get(reverse('words:dashboard'))
+        self.assertEqual([card['prompt'] for card in page.context['overnight_recall']],
+                         ['word-0', 'word-1', 'word-2'])
+
+
+class RecitationTitleTests(TestCase):
+    def test_thresholds_follow_the_ming_titles(self):
+        titles = [
+            (0, '奉国中尉'), (3, '辅国中尉'), (12, '镇国中尉'),
+            (27, '奉国将军'), (47, '辅国将军'), (59, '镇国将军'),
+            (72, '郡王'), (86, '亲王'), (96, '皇帝'),
+        ]
+        for threshold, title in titles:
+            with self.subTest(title=title):
+                self.assertEqual(get_recitation_level(threshold, 100)['current']['name'], title)
+                if threshold:
+                    before = get_recitation_level(threshold - 1, 100)
+                    self.assertEqual(before['next']['name'], title)
+                    self.assertEqual(before['words_to_next'], 1)
+        self.assertIsNone(get_recitation_level(96, 100)['next'])
+
+    def test_dashboard_lists_highest_first_and_reflects_existing_progress(self):
+        url = reverse('words:dashboard')
+        empty = self.client.get(url)
+        self.assertContains(empty, '导入词库后即可开始晋级')
+        self.assertEqual(empty.context['recitation_rank']['current']['name'], '奉国中尉')
+        html = empty.content.decode()
+        self.assertLess(html.index('<th scope="row">皇帝'), html.index('<th scope="row">奉国中尉'))
+        unit = Unit.objects.create(number=1, name='示例')
+        word = Word.objects.create(word='example', unit=unit)
+        StudyProgress.objects.create(word=word, status='mastered')
+        mastered = self.client.get(url)
+        self.assertContains(mastered, '<div class="recitation-rank-name">皇帝</div>', html=True)
+        self.assertContains(mastered, '已达到最高背诵等级')
+
+
+@skipIf(getattr(settings, 'SERVER_MODE', False), 'Desktop account routes require desktop settings')
+class DesktopAvatarTests(TestCase):
+    def setUp(self):
+        self.url = reverse('words:api_desktop_cloud_avatar')
+        self.session = {
+            'server_url': 'https://example.test',
+            'token_enc': 'encrypted-token',
+            'user': {'id': 42, 'username': 'learner', 'avatar_version': str(uuid4())},
+        }
+
+    def test_account_page_uses_local_avatar_url(self):
+        status = {'connected': True, 'user': self.session['user'], 'last_sync_at': ''}
+        with (
+            patch.object(desktop_cloud, 'read_cloud_session', return_value=None),
+            patch('words.desktop_views.cloud_status_summary', return_value=status),
+        ):
+            self.assertContains(self.client.get(reverse('words:desktop_cloud_account')), f'src="{self.url}"')
+            status['user']['avatar_version'] = ''
+            self.assertNotContains(self.client.get(reverse('words:desktop_cloud_account')), f'src="{self.url}"')
+
+    def test_avatar_is_fetched_with_current_account_credentials(self):
+        with (
+            patch.object(desktop_cloud, 'read_cloud_session', return_value=self.session),
+            patch.object(desktop_cloud, '_unprotect_token', return_value='fixture-token'),
+            patch.object(desktop_cloud._DESKTOP_HTTP, 'open') as send,
+        ):
+            remote = send.return_value.__enter__.return_value
+            remote.status = 200
+            remote.headers = Message()
+            remote.headers['Content-Type'] = 'image/webp'
+            remote.read.return_value = b'webp-image'
+
+            result = self.client.get(self.url, {'account': '7', 'server': 'https://other.test'})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.content, b'webp-image')
+            self.assertEqual(result['Content-Type'], 'image/webp')
+            self.assertIn('no-store', result['Cache-Control'])
+            request = send.call_args.args[0]
+            self.assertEqual(request.full_url, 'https://example.test/api/desktop/avatars/42/'
+                             + self.session['user']['avatar_version'] + '.webp')
+            self.assertEqual(request.get_header('Authorization'), 'Bearer fixture-token')
+
+            remote.headers.replace_header('Content-Type', 'text/html')
+            self.assertEqual(self.client.get(self.url).status_code, 404)
+
+    def test_avatar_is_unavailable_without_a_session(self):
+        with (
+            patch.object(desktop_cloud, 'read_cloud_session', return_value=None),
+            patch.object(desktop_cloud._DESKTOP_HTTP, 'open') as send,
+        ):
+            response = self.client.get(self.url)
+            self.assertEqual(response.status_code, 404)
+            self.assertIn('no-store', response['Cache-Control'])
+            send.assert_not_called()
+
+    def test_avatar_version_can_be_updated_and_cleared_by_sync(self):
+        version = str(uuid4())
+        with (
+            patch.object(desktop_cloud, 'read_cloud_session', return_value=self.session),
+            patch.object(desktop_cloud, '_write_cloud_session') as save,
+        ):
+            desktop_cloud._remember_cloud_profile({'avatar_version': version}, 'other-session')
+            save.assert_not_called()
+            desktop_cloud._remember_cloud_profile({'avatar_version': version}, self.session['token_enc'])
+            self.assertEqual(self.session['user']['avatar_version'], version)
+            desktop_cloud._remember_cloud_profile({'nickname': '晨读'}, self.session['token_enc'])
+            self.assertEqual(self.session['user']['avatar_version'], version)
+            self.assertEqual(self.session['user']['nickname'], '晨读')
+            desktop_cloud._remember_cloud_profile({'avatar_version': ''}, self.session['token_enc'])
+            self.assertEqual(self.session['user']['avatar_version'], '')
+
+
+@skipIf(getattr(settings, 'SERVER_MODE', False), 'The desktop onboarding is disabled on the web')
+class DesktopOnboardingTests(TestCase):
+    def test_onboarding_waits_for_privacy_consent(self):
+        with patch.object(desktop_cloud, 'read_cloud_session', return_value=None):
+            first = self.client.get(reverse('words:dashboard'))
+            self.assertContains(first, 'class="onboarding-modal hidden" id="onboardingModal"')
+            self.assertContains(first, "addEventListener('vocab:privacy-agreed'")
+
+            UserSettings.objects.update(privacy_agreed_version=settings.PRIVACY_VERSION)
+            agreed = self.client.get(reverse('words:dashboard'))
+            self.assertContains(agreed, 'class="onboarding-modal" id="onboardingModal"')
+
+
+class PronunciationSettingsTests(TestCase):
+    def test_saved_settings_reach_study_pages_and_manual_word_detail(self):
+        unit = Unit.objects.create(number=1, name='List 1', category='basic')
+        word = Word.objects.create(word='example', category='basic', unit=unit)
+        StudyProgress.objects.create(word=word, status='learning')
+        preferences = {'pronunciation_on': False, 'auto_read': False, 'voice_type': 'uk', 'speech_rate': 1.3}
+        response = self.client.post(reverse('words:api_settings'), preferences, content_type='application/json')
+        self.assertEqual(response.json(), {'success': True})
+
+        for path in (
+            reverse('words:learn_session'),
+            reverse('words:review_session'),
+            reverse('words:word_detail', args=[word.pk]),
+        ):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertContains(response, '<script id="vocab-pronunciation-preferences" type="application/json">')
+                self.assertContains(response, json.dumps(preferences))
+
+
+class VocabularyStatusTests(TestCase):
+    def setUp(self):
+        self.unit = Unit.objects.create(number=1, name='List 1', category='basic')
+        self.word = self.mastered_word('abandon')
+        UserSettings.objects.create(use_ai_meaning_check=False)
+
+    def mastered_word(self, text):
+        word = Word.objects.create(word=text, unit=self.unit, category='basic', meanings='["放弃"]')
+        StudyProgress.objects.create(
+            word=word, status='mastered', mastery_level=5, consecutive_correct=20, is_excluded=True,
+        )
+        return word
+
+    def post(self, name, data, *args):
+        response = self.client.post(reverse(f'words:{name}', args=args), data, content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()
+
+    def assert_unmastered(self, word):
+        progress = StudyProgress.objects.get(word=word)
+        self.assertEqual(progress.status, 'learning')
+        self.assertEqual(progress.mastery_level, 0)
+        self.assertEqual(progress.consecutive_correct, 0)
+        self.assertFalse(progress.is_excluded)
+        self.assertEqual(progress.next_review, timezone.localdate() + timedelta(days=1))
+        self.assertEqual(progress.error_count, 1)
+
+    def test_confirmed_errors_update_all_study_entry_points(self):
+        cases = [
+            ('api_mark_word', ['unknown'], {'source': 'learn'}),
+            ('api_mark_word', ['fuzzy'], {'source': 'review'}),
+            ('api_mark_word', ['unknown'], {'source': 'favorite'}),
+            ('api_spelling_check', [], {'answer': 'incorrect', 'source': 'review'}),
+            ('api_meaning_check', [], {'answer': '坚持', 'source': 'learn'}),
+        ]
+        for i, (name, args, data) in enumerate(cases):
+            with self.subTest(name=name, data=data):
+                word = self.mastered_word(f'word{i}')
+                result = self.post(name, data, *args, word.pk)
+                self.assertTrue(result['success'])
+                self.assertEqual(result['status'], 'learning')
+                self.assert_unmastered(word)
+        detail = self.client.get(reverse('words:api_word_detail', args=[word.pk]))
+        self.assertEqual(detail.json()['progress']['status'], 'learning')
+
+    def test_repeated_practice_updates_selected_word(self):
+        signup = self.post('api_today_practice_start', {'word_ids': [self.word.pk]})
+        self.assertTrue(signup['success'])
+        self.post('api_mark_word', {'source': 'learn', 'mode': 'practice'}, 'unknown', self.word.pk)
+        self.assert_unmastered(self.word)
+        self.assertTrue(StudyRecord.objects.filter(word=self.word, action='unknown', mode='practice').exists())
+
+    def test_gate_corrections_preserve_wrong_status_until_a_clean_attempt(self):
+        spelling = 'api_spelling_check'
+        meaning = 'api_meaning_check'
+        self.post(spelling, {'answer': 'wrong', 'mode': 'gates'}, self.word.pk)
+        self.assert_unmastered(self.word)
+        for name, answer in ((spelling, self.word.word), (meaning, '放弃')):
+            result = self.post(name, {'answer': answer, 'mode': 'gates', 'preserve_mastery': True}, self.word.pk)
+            self.assertEqual(result['status'], 'learning')
+            self.assert_unmastered(self.word)
+        result = self.post(meaning, {'answer': '放弃', 'mode': 'gates'}, self.word.pk)
+        self.assertEqual(result['status'], 'mastered')
+
+    def test_exam_wrong_answers_update_on_submit_and_blank_keeps_status(self):
+        words = [self.word, self.mastered_word('second'), self.mastered_word('third')]
+        blank = self.mastered_word('blank')
+        session = self.client.session
+        session['exam_questions'] = [
+            {'id': words[0].pk, 'type': 'choice', 'correct_index': 1, 'options': ['wrong', 'right']},
+            {'id': words[1].pk, 'type': 'spelling'},
+            {'id': words[2].pk, 'type': 'meaning'},
+            {'id': blank.pk, 'type': 'spelling'},
+        ]
+        session.save()
+        result = self.post('api_exam_submit', {'answers': [
+            {'word_id': words[0].pk, 'selected': 0},
+            {'word_id': words[1].pk, 'answer': 'wrong'},
+            {'word_id': words[2].pk, 'answer': '坚持'},
+        ]})
+        self.assertTrue(result['success'])
+        for word in words:
+            self.assert_unmastered(word)
+        self.assertEqual(StudyProgress.objects.get(word=blank).status, 'mastered')
+
+    def test_pending_answer_only_demotes_after_review(self):
+        with patch('words.views._judge_meaning_answer', return_value={
+            'verdict': 'pending_review', 'comment': 'wait', 'reason_code': 'ai_timeout',
+        }):
+            result = self.post('api_meaning_check', {'answer': '坚持'}, self.word.pk)
+        self.assertEqual(result['status'], 'mastered')
+        self.assertFalse(StudyRecord.objects.filter(word=self.word).exists())
+        for _ in range(2):
+            self.post('api_pending_judgment_manual', {'verdict': 'wrong'}, result['pending_id'])
+        self.assert_unmastered(self.word)
 
 
 class ApiKeyVaultTests(TestCase):
@@ -600,6 +913,168 @@ class PickRecordTests(TestCase):
         self.assertFalse(DailyPick.objects.filter(date=yesterday).exists())
 
 
+class DailyArticleTests(TestCase):
+    """今日文章：取词口径（今日已学、答错优先、上限 40）、生成校验、覆盖保存、页面渲染与回看。"""
+
+    PASSAGE = ' '.join(['word'] * 150)
+
+    def setUp(self):
+        self.unit = Unit.objects.create(number=1, name='测试单元', category='required')
+        self.words = [
+            Word.objects.create(
+                word=f'article{i}', category='required', unit=self.unit,
+                list_number=i, meanings='["释义"]')
+            for i in range(1, 5)
+        ]
+        self.today = timezone.localdate()
+        self.model = AIModel.objects.create(
+            provider='test', model_id='test-model-1', display_name='测试模型1',
+            base_url='https://example.com/v1', enabled=True)
+
+    def _record(self, word, action='known'):
+        return StudyRecord.objects.create(word=word, action=action, source='learn')
+
+    def _generate(self, body=None):
+        return self.client.post(
+            reverse('words:api_daily_article_generate'),
+            data=json.dumps(body or {}), content_type='application/json')
+
+    def _ai_json(self, title='Why Habit Matters'):
+        return json.dumps({'title': title, 'passage': self.PASSAGE,
+                           'translation': '这是中文翻译。'}, ensure_ascii=False)
+
+    # --- 取词 ---
+    def test_words_only_from_today_and_wrong_first(self):
+        from .views import _daily_article_words
+        self.assertEqual(_daily_article_words(self.today), [])
+        self._record(self.words[0], 'known')
+        self._record(self.words[1], 'unknown')
+        self._record(self.words[2], 'spelling_wrong')
+        yesterday = self.today - timedelta(days=1)
+        StudyRecord.objects.filter(word=self.words[0]).update(created_at=timezone.make_aware(
+            datetime.combine(yesterday, datetime.min.time())))
+        # 昨天会的词不算；今天答错的两词按词书顺序排在前面
+        self.assertEqual([w.id for w in _daily_article_words(self.today)],
+                         [self.words[1].id, self.words[2].id])
+
+    def test_words_capped_at_40(self):
+        from .views import _daily_article_words, DAILY_ARTICLE_MAX_WORDS
+        self.assertEqual(DAILY_ARTICLE_MAX_WORDS, 40)
+        for i in range(45):
+            Word.objects.create(word=f'cap{i}', category='required', unit=self.unit, list_number=100 + i)
+        for w in Word.objects.filter(word__startswith='cap'):
+            self._record(w)
+        picked = _daily_article_words(self.today)
+        self.assertEqual(len(picked), 40)
+        self.assertTrue(all(w.word.startswith('cap') for w in picked))
+
+    # --- 生成接口 ---
+    def test_generate_rejects_when_nothing_practiced(self):
+        res = self._generate()
+        self.assertEqual(res.status_code, 400)
+        self.assertFalse(res.json()['success'])
+
+    def test_generate_requires_ai_model(self):
+        self.model.delete()
+        self._record(self.words[0])
+        res = self._generate()
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('AI 模型', res.json()['error'])
+
+    @patch('words.views.builtin_ai_exam_call')
+    def test_generate_saves_article_with_words(self, mock_call):
+        self._record(self.words[0])
+        self._record(self.words[1])
+        mock_call.return_value = (self._ai_json(), None)
+        res = self._generate()
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertTrue(body['success'])
+        self.assertEqual(body['article']['title'], 'Why Habit Matters')
+        self.assertEqual([w['w'] for w in body['article']['words']], ['article1', 'article2'])
+        article = DailyArticle.objects.get(date=self.today)
+        self.assertEqual(article.passage, self.PASSAGE)
+        self.assertEqual(article.translation, '这是中文翻译。')
+        self.assertEqual(set(article.words.values_list('id', flat=True)),
+                         {self.words[0].id, self.words[1].id})
+        # 提示词带上了今日所学词
+        prompt = mock_call.call_args[0][0]
+        self.assertIn('article1', prompt)
+        self.assertIn('article2', prompt)
+        self.assertNotIn('article3', prompt)
+        self.assertEqual(mock_call.call_args[1]['action'], 'daily_article')
+
+    @patch('words.views.builtin_ai_exam_call')
+    def test_generate_invalid_output_zero_write(self, mock_call):
+        self._record(self.words[0])
+        mock_call.return_value = ('not json at all', None)
+        self.assertEqual(self._generate().status_code, 502)
+        mock_call.return_value = (json.dumps({'title': 'T', 'passage': 'too short'}), None)
+        self.assertEqual(self._generate().status_code, 502)
+        mock_call.return_value = (None, 'AI 请求超时')
+        res = self._generate()
+        self.assertEqual(res.status_code, 502)
+        self.assertIn('AI 调用失败', res.json()['error'])
+        self.assertFalse(DailyArticle.objects.exists())
+
+    @patch('words.views.builtin_ai_exam_call')
+    def test_generate_overwrites_same_day(self, mock_call):
+        self._record(self.words[0])
+        old = DailyArticle.objects.create(date=self.today, title='旧文', passage='x' * 200)
+        mock_call.return_value = (self._ai_json('New Title'), None)
+        self._generate()
+        self.assertEqual(DailyArticle.objects.count(), 1)
+        old.refresh_from_db()
+        self.assertEqual(old.title, 'New Title')
+
+    # --- 页面 ---
+    def test_page_without_words_asks_to_learn_first(self):
+        response = self.client.get(reverse('words:daily_article'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '今天还没有背过的词')
+        self.assertNotContains(response, 'id="daGenBtn"')
+
+    def test_page_without_article_shows_generate_entry(self):
+        self._record(self.words[0])
+        response = self.client.get(reverse('words:daily_article'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'id="daGenBtn"')
+        self.assertContains(response, reverse('words:api_daily_article_generate'))
+        self.model.delete()
+        response = self.client.get(reverse('words:daily_article'))
+        self.assertContains(response, '尚未配置 AI 模型')
+        self.assertNotContains(response, 'id="daGenBtn"')
+
+    def test_page_renders_article_and_history_dates(self):
+        article = DailyArticle.objects.create(
+            date=self.today, title='T1', passage='P', translation='译')
+        article.words.add(self.words[0])
+        old_day = self.today - timedelta(days=3)
+        DailyArticle.objects.create(date=old_day, title='T0', passage='P')
+        response = self.client.get(reverse('words:daily_article'))
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode(response.charset)
+        article_data = html.split('<script id="daily-article-data" type="application/json">', 1)[1].split('</script>', 1)[0]
+        self.assertJSONEqual(article_data, {
+            'date': self.today.isoformat(),
+            'title': 'T1',
+            'passage': 'P',
+            'translation': '译',
+            'words': [{'id': self.words[0].id, 'w': 'article1', 'ph': '', 'm': '释义'}],
+        })
+        self.assertEqual(response.context['article_words'][0].id, self.words[0].id)
+        self.assertContains(response, f'?date={old_day.isoformat()}')
+        # 指定历史日期可回看；非法日期 404
+        self.assertContains(self.client.get(reverse('words:daily_article'), {'date': old_day.isoformat()}), 'T0')
+        self.assertEqual(self.client.get(reverse('words:daily_article'), {'date': 'bad'}).status_code, 404)
+
+    def test_learn_start_shows_today_word_count(self):
+        self._record(self.words[0])
+        response = self.client.get(reverse('words:learn_start'))
+        self.assertEqual(response.context['today_word_count'], 1)
+        self.assertContains(response, reverse('words:daily_article'))
+
+
 class TodayTaskUnifiedTests(TestCase):
     """统一今日计划与复习计划：目标来源、单元范围、复习顺序与会话取词一致。"""
 
@@ -759,7 +1234,19 @@ class RestoreBackupTimestampTests(TestCase):
 
         rec = StudyRecord.objects.get(word=self.word)
         self.assertEqual(rec.created_at.date(), past.date())
+        self.assertTrue(rec.is_imported)
         self.assertNotIn(self.word.id, _today_practiced_word_ids(timezone.localdate()))
+
+    def test_restore_rolls_back_when_legacy_references_do_not_exist(self):
+        with self.assertLogs('words.views', level='ERROR'):
+            response = self.client.post(reverse('words:api_restore'), {
+                'study_records': [{
+                    'word': self.word.word, 'action': 'known', 'created_at': timezone.now().isoformat(),
+                }],
+                'writing_practices': [{'question_id': 999999}],
+            }, content_type='application/json')
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(StudyRecord.objects.filter(word=self.word).exists())
 
     def test_restore_skips_record_without_created_at(self):
         res = self._post_restore([
@@ -1544,15 +2031,18 @@ class PosLearningTests(TestCase):
         self.assertEqual(prog.review_count, 1)
         self.assertIsNotNone(prog.next_review)
 
-        # 已掌握词答错：保持「会」不降级，仅错误计数+1、连续答对清零并排明天复习
+        # 已掌握词答错立即回到学习中，并恢复次日复习。
         prog.status = 'mastered'
         prog.mastery_level = 5
         prog.consecutive_correct = 10
+        prog.is_excluded = True
         prog.save()
         self._post('words:api_pos_grade',
                    {'word_id': self.word.id, 'question': q, 'answer': 'n.'})
         prog.refresh_from_db()
-        self.assertEqual(prog.status, 'mastered')
+        self.assertEqual(prog.status, 'learning')
+        self.assertEqual(prog.mastery_level, 0)
+        self.assertFalse(prog.is_excluded)
         self.assertEqual(prog.error_count, 2)
         self.assertEqual(prog.consecutive_correct, 0)
         self.assertIsNotNone(prog.next_review)
@@ -2259,6 +2749,40 @@ class _FakeHTTPResponse:
         return False
 
 
+class AIModelDiscoveryTests(SimpleTestCase):
+    @patch('words.views._open_ai_request')
+    def test_fetches_list_from_base_or_full_address(self, open_request):
+        open_request.return_value.__enter__.return_value.read.return_value = json.dumps({
+            'data': [{'id': 'z-model'}, {'id': 'a-model'}, {'id': 'z-model'}, {'object': 'model'}],
+        }).encode()
+        for address in ('https://api.example.test/v1/', 'https://api.example.test/v1/chat/completions'):
+            response = self.client.post(reverse('words:api_ai_discover_models'), {
+                'address': address, 'api_key': 'sample-key',
+            }, content_type='application/json')
+            self.assertEqual(response.json(), {'success': True, 'models': ['a-model', 'z-model']})
+            request = open_request.call_args.args[0]
+            self.assertEqual(request.full_url, 'https://api.example.test/v1/models')
+            self.assertEqual(request.get_method(), 'GET')
+            self.assertEqual(request.unredirected_hdrs['Authorization'], 'Bearer sample-key')
+
+    @patch('words.views._open_ai_request')
+    def test_unusable_address_does_not_open_connection(self, open_request):
+        response = self.client.post(reverse('words:api_ai_discover_models'), {
+            'address': '',
+        }, content_type='application/json')
+        self.assertEqual(response.status_code, 400)
+        open_request.assert_not_called()
+
+    @patch('words.views._open_ai_request')
+    def test_incompatible_response_keeps_manual_entry_available(self, open_request):
+        open_request.return_value.__enter__.return_value.read.return_value = b'<html></html>'
+        response = self.client.post(reverse('words:api_ai_discover_models'), {
+            'address': 'https://api.example.test/v1',
+        }, content_type='application/json')
+        self.assertEqual(response.status_code, 502)
+        self.assertIn('手动填写模型 ID', response.json()['error'])
+
+
 class AIApiCallReviewTests(TestCase):
     """HANDOVER 第十一节：AI API 调用审查修复验收。
 
@@ -2716,3 +3240,48 @@ class UpdateApiTests(TestCase):
             content_type='application/json')
         self.assertEqual(resp.status_code, 400)
         self.assertFalse(resp.json()['success'])
+
+
+class DailyPickBatchTests(TestCase):
+    def setUp(self):
+        self.unit = Unit.objects.create(number=1, name='单元1', category='required')
+        self.words = [
+            Word.objects.create(
+                word=f'batch-word-{i}', category='required', unit=self.unit,
+                list_number=i, meanings='["释义"]',
+            )
+            for i in range(1, 6)
+        ]
+        self.today = timezone.localdate()
+
+    def test_batch_add_and_remove(self):
+        word_ids = [w.id for w in self.words]
+        # 1. 批量添加
+        res = self.client.post(
+            reverse('words:api_daily_pick_batch'),
+            data=json.dumps({'word_ids': word_ids, 'action': 'add'}),
+            content_type='application/json'
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data['success'])
+        self.assertEqual(data['total'], 5)
+        self.assertEqual(DailyPick.objects.filter(date=self.today).count(), 5)
+
+        # 2. 批量移除部分
+        res2 = self.client.post(
+            reverse('words:api_daily_pick_batch'),
+            data=json.dumps({'word_ids': word_ids[:2], 'action': 'remove'}),
+            content_type='application/json'
+        )
+        self.assertEqual(res2.status_code, 200)
+        self.assertEqual(res2.json()['total'], 3)
+        self.assertEqual(DailyPick.objects.filter(date=self.today).count(), 3)
+
+    def test_daily_pick_page_renders_with_words_and_unit_bar(self):
+        res = self.client.get(reverse('words:daily_pick'))
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, 'selectUnitAllBtn')
+        self.assertContains(res, 'deselectUnitAllBtn')
+        self.assertContains(res, 'currentUnitTitle')
+        self.assertContains(res, 'daily-pick-words-data')

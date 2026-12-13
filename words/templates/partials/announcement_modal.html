@@ -1,10 +1,10 @@
 {% load portal_content %}
-{% if server_mode and site_announcements %}
+{% if site_announcements %}
 <div id="announcementModal" class="announcement-overlay hidden" onclick="if (event.target === this) closeAnnouncementModal()">
   <div class="announcement-dialog" role="dialog" aria-modal="true" aria-labelledby="announcementModalTitle">
     <!-- Meta tracking info for auto popup -->
     {% with latest=site_announcements.0 %}
-    <span id="announcementLatestMeta" data-id="{{ latest.pk }}" data-stamp="{{ latest.updated_at|date:'U' }}" style="display:none;"></span>
+    <span id="announcementLatestMeta" data-id="{{ latest.pk|default:latest.id }}" data-stamp="{% if cloud_account %}{{ latest.stamp }}{% else %}{{ latest.updated_at|date:'U' }}{% endif %}" style="display:none;"></span>
     {% endwith %}
 
     <!-- Modal Header -->
@@ -35,7 +35,7 @@
         </div>
         <div class="ann-meta-time">
           <i class="ph ph-calendar-blank"></i>
-          <span>{{ latest.updated_at|date:"Y-m-d H:i" }}</span>
+          <span>{% if cloud_account %}{{ latest.updated_at }}{% else %}{{ latest.updated_at|date:"Y-m-d H:i" }}{% endif %}</span>
         </div>
       </div>
       <div class="markdown-body announcement-content ann-prose">
@@ -63,7 +63,7 @@
               <span>{{ item.title }}</span>
               {% if forloop.first %}<span class="ann-tag-new" style="font-size:0.7rem;padding:1px 5px;">最新</span>{% endif %}
             </h4>
-            <time class="ann-meta-time"><i class="ph ph-calendar-blank"></i> {{ item.updated_at|date:"Y-m-d H:i" }}</time>
+            <time class="ann-meta-time"><i class="ph ph-calendar-blank"></i> {% if cloud_account %}{{ item.updated_at }}{% else %}{{ item.updated_at|date:"Y-m-d H:i" }}{% endif %}</time>
           </header>
           <div class="markdown-body announcement-content ann-prose" style="font-size:0.875rem;">
             {{ item.body|announcement_html }}

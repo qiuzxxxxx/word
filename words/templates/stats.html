@@ -228,11 +228,22 @@ async function loadStats() {
 
 // ===== Summary Cards =====
 function renderSummary(summary) {
-  document.getElementById('summaryNew').textContent = summary.total_new;
-  document.getElementById('summaryReview').textContent = summary.total_reviewed;
-  document.getElementById('summaryRate').textContent = summary.avg_correct_rate + '%';
-  document.getElementById('summaryStreak').textContent = summary.streak + ' 天';
-  document.getElementById('summaryDuration').textContent = formatStudyDuration(summary.total_duration || 0);
+  if (window.VocabUI) {
+    var rateNum = parseFloat(summary.avg_correct_rate);
+    var rateDecimals = String(summary.avg_correct_rate || '').indexOf('.') !== -1 ? 1 : 0;
+    VocabUI.countUp(document.getElementById('summaryNew'), summary.total_new);
+    VocabUI.countUp(document.getElementById('summaryReview'), summary.total_reviewed);
+    VocabUI.countUp(document.getElementById('summaryRate'), Number.isFinite(rateNum) ? rateNum : 0, { decimals: rateDecimals, suffix: '%' });
+    VocabUI.countUp(document.getElementById('summaryStreak'), summary.streak, { suffix: ' 天' });
+  } else {
+    document.getElementById('summaryNew').textContent = summary.total_new;
+    document.getElementById('summaryReview').textContent = summary.total_reviewed;
+    document.getElementById('summaryRate').textContent = summary.avg_correct_rate + '%';
+    document.getElementById('summaryStreak').textContent = summary.streak + ' 天';
+  }
+  var durEl = document.getElementById('summaryDuration');
+  durEl.textContent = formatStudyDuration(summary.total_duration || 0);
+  if (window.VocabUI) VocabUI.retriggerAnim(durEl, 'duration-updated');
 }
 
 function formatStudyDuration(seconds) {

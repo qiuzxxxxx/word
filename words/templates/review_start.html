@@ -20,6 +20,9 @@
 
 {% block content %}
 <form id="reviewForm" class="learn-setup setup-scope--review" action="{% url 'words:review_session' %}" method="get">
+  {% if login_account or cloud_account or server_mode %}
+  <a class="btn btn-secondary" href="{% url 'words:review_session' %}?resume=1">继续上次复习</a>
+  {% endif %}
   {% csrf_token %}
 
   <h2 class="setup-title">开始复习</h2>
@@ -63,6 +66,13 @@
         <div class="quick-title">巩固已掌握</div>
         <div class="quick-desc">复习已掌握的单词，防止遗忘</div>
       </a>
+      {% if server_mode %}
+      <a href="{% url 'words:sense_review' %}" class="quick-card">
+        <div class="quick-icon"><i class="ph ph-list-magnifying-glass" aria-hidden="true"></i></div>
+        <div class="quick-title">词义专项</div>
+        <div class="quick-desc">每轮最多 10 题，优先练最近答错和还未测过的义项</div>
+      </a>
+      {% endif %}
       {% for preset in presets %}
       <div class="quick-card preset-card" data-url="{% url 'words:review_session' %}?scope={{ preset.params.scope|default:'all' }}&mode={{ preset.params.mode|default:'random' }}&count={{ preset.params.count|default:daily_review_target|default:50 }}{% for u in preset.params.units|default_if_none:'' %}&units={{ u }}{% endfor %}" data-params="{{ preset.params_json }}" onclick="startPreset(this)">
         <div class="quick-icon"><i class="ph ph-lightning"></i></div>

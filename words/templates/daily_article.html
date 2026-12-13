@@ -1,0 +1,283 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}今日文章 - 驻留集{% endblock %}
+{% block page_title %}今日文章{% endblock %}
+
+{% block extra_head %}
+<style>
+  .da-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .da-toolbar .da-spacer { flex: 1; }
+  .da-dates { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .da-date {
+    font-size: var(--fs-xs); padding: 4px 10px; border-radius: 999px;
+    border: 1px solid var(--c-border); color: var(--c-text-2); text-decoration: none;
+  }
+  .da-date:hover { border-color: var(--c-green); color: var(--c-green); }
+  .da-date.active { background: var(--c-green-bg); border-color: var(--c-green); color: var(--c-green); }
+  .da-paper {
+    background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--radius);
+    padding: 28px 32px; box-shadow: var(--shadow);
+  }
+  .da-title {
+    font-family: Georgia, "Times New Roman", var(--font-serif); font-weight: 700;
+    font-size: var(--fs-2xl); line-height: 1.3; margin: 0 0 4px;
+  }
+  .da-meta { color: var(--c-text-3); font-size: var(--fs-sm); margin-bottom: 18px; }
+  .da-passage p {
+    font-family: Georgia, "Times New Roman", var(--font-serif);
+    font-size: 1.08rem; line-height: 1.95; text-align: justify; margin: 0 0 1em;
+    text-indent: 2em;
+  }
+  .da-word {
+    background: var(--c-blue-bg); color: var(--c-blue); font-weight: 700;
+    padding: 0 3px; border-radius: 3px; cursor: pointer;
+    border-bottom: 2px solid transparent; transition: background .15s ease;
+  }
+  .da-word:hover { background: var(--c-purple-bg); color: var(--c-purple); }
+  .da-word.da-focus { border-bottom-color: var(--c-purple); }
+  .da-no-hl .da-word { background: transparent; color: inherit; font-weight: inherit; padding: 0; }
+  .da-no-hl .da-word:hover { background: var(--c-blue-bg); color: var(--c-blue); font-weight: 700; }
+  .da-translation {
+    margin-top: 22px; padding-top: 18px; border-top: 1px dashed var(--c-border);
+    color: var(--c-text-2); font-size: var(--fs-base); line-height: 1.9;
+  }
+  .da-translation p { margin: 0 0 .8em; }
+  .da-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .da-chip {
+    font-size: var(--fs-sm); padding: 3px 10px; border-radius: 999px; cursor: pointer;
+    background: var(--c-surface-2); border: 1px solid var(--c-border); color: var(--c-text);
+  }
+  .da-chip:hover { border-color: var(--c-blue); color: var(--c-blue); }
+  .da-tip {
+    position: fixed; z-index: 1000; max-width: 320px; padding: 10px 12px;
+    background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-lg); font-size: var(--fs-sm); line-height: 1.5;
+  }
+  .da-tip strong { font-size: var(--fs-lg); }
+  .da-tip .da-tip-ph { color: var(--c-text-3); margin-left: 6px; font-size: var(--fs-xs); }
+  .da-tip .da-tip-m { display: block; margin-top: 4px; color: var(--c-text-2); }
+  .da-empty { text-align: center; padding: 40px 16px; }
+  .da-empty h3 { margin: 12px 0 6px; }
+  @media (max-width: 640px) {
+    .da-paper { padding: 18px 16px; }
+    .da-passage p { font-size: 1rem; text-align: left; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+{% csrf_token %}
+
+<div class="da-toolbar">
+  <a href="{% url 'words:learn_start' %}" class="btn btn-ghost"><i class="ph ph-arrow-left"></i> 返回背诵</a>
+  <span class="da-spacer"></span>
+  {% if article_data %}
+  <button type="button" class="btn btn-secondary" id="daHlBtn"><i class="ph ph-highlighter"></i> 隐藏高亮</button>
+  <button type="button" class="btn btn-secondary" id="daTrBtn"><i class="ph ph-translate"></i> 显示翻译</button>
+  {% endif %}
+</div>
+
+{% if dates|length > 1 %}
+<div class="da-dates" role="navigation" aria-label="历史文章">
+  {% for d in dates %}
+  <a href="?date={{ d.isoformat }}" class="da-date{% if d == day %} active{% endif %}">{{ d.month }}月{{ d.day }}日</a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if article_data %}
+<div class="card" style="margin-bottom: 16px;">
+  <div class="card-header"><i class="ph ph-book-open-text" style="color: var(--c-blue);"></i> 今日所学 · 文中出现 {{ article_words|length }} 词</div>
+  <p class="text-secondary text-sm" style="margin: 0 0 8px;">点击文中高亮词可查看释义；先不看翻译读一遍，检验今天学的词是否认识。</p>
+  <div class="da-chips" id="daChips"></div>
+</div>
+
+<article class="da-paper">
+  <h1 class="da-title" id="daTitle"></h1>
+  <div class="da-meta" id="daMeta"></div>
+  <div class="da-passage" id="daPassage"></div>
+  <div class="da-translation hidden" id="daTranslation"></div>
+</article>
+
+<div class="da-toolbar" style="margin-top: 16px;">
+  <span class="text-secondary text-sm">读不懂或觉得文章跑题？可以重新生成一篇（会覆盖当前文章）。</span>
+  <span class="da-spacer"></span>
+  {% if is_today %}
+  <button type="button" class="btn btn-secondary" id="daRegenBtn"><i class="ph ph-arrows-clockwise"></i> 重新生成</button>
+  {% endif %}
+</div>
+
+{% elif is_today %}
+<div class="card da-empty">
+  <i class="ph ph-feather" style="font-size: 40px; color: var(--c-text-3);"></i>
+  <h3>用今天学的词，读一篇考研难度的文章</h3>
+  <p class="text-secondary text-sm" style="max-width: 520px; margin: 0 auto;">
+    AI 会把今天背过的 <strong>{{ today_word_count }}</strong> 个词全部写进一篇约 400 词、对标考研英语一阅读的文章里，
+    文中高亮、点击查释义，附带中文翻译。不需要做题，能读懂就说明今天的学习成果到位了。
+  </p>
+  {% if today_word_count == 0 %}
+  <p class="text-secondary text-sm" style="margin-top: 10px; color: var(--c-red);">今天还没有背过的词，先去背一轮。</p>
+  <a href="{% url 'words:learn_start' %}" class="btn btn-primary btn-lg" style="margin-top: 12px;"><i class="ph ph-play"></i> 去背单词</a>
+  {% elif not has_ai_model %}
+  <p class="text-secondary text-sm" style="margin-top: 10px; color: var(--c-red);">尚未配置 AI 模型。</p>
+  <a href="{% url 'words:settings_page' %}#ai-models" class="btn btn-primary btn-lg" style="margin-top: 12px;"><i class="ph ph-gear"></i> 去设置 AI 模型</a>
+  {% else %}
+  <button type="button" class="btn btn-primary btn-lg" id="daGenBtn" style="margin-top: 16px;">
+    <i class="ph ph-magic-wand"></i> 生成今日文章
+  </button>
+  <p class="text-secondary text-xs" style="margin-top: 8px; color: var(--c-text-3);">生成约需 30-60 秒，请勿关闭页面</p>
+  {% endif %}
+</div>
+
+{% else %}
+<div class="card da-empty">
+  <i class="ph ph-file-blank" style="font-size: 40px; color: var(--c-text-3);"></i>
+  <h3>{{ day.month }}月{{ day.day }}日 没有生成过文章</h3>
+  <a href="{% url 'words:daily_article' %}" class="btn btn-primary" style="margin-top: 12px;"><i class="ph ph-arrow-right"></i> 回到今天</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_scripts %}
+{% if article_data %}
+{{ article_data|json_script:"daily-article-data" }}
+{% endif %}
+<script>
+(function () {
+  var dataEl = document.getElementById('daily-article-data');
+  var article = dataEl ? JSON.parse(dataEl.textContent) : null;
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  function paragraphs(text) {
+    return String(text || '').split(/\n\s*\n|\r\n\s*\r\n/).map(function (p) { return p.trim(); })
+      .filter(Boolean).map(function (p) { return p.replace(/\s*\n\s*/g, ' '); });
+  }
+
+  function setBusy(btn, busy, text) {
+    if (!btn) return;
+    btn.disabled = busy;
+    if (busy) {
+      btn.dataset.html = btn.innerHTML;
+      btn.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i> ' + escapeHtml(text);
+    } else if (btn.dataset.html) {
+      btn.innerHTML = btn.dataset.html;
+    }
+  }
+
+  async function generate(btn) {
+    if (btn.id === 'daRegenBtn' && !(await appConfirm('重新生成会覆盖今天的文章，确定继续？'))) return;
+    setBusy(btn, true, 'AI 正在写作，约需 30-60 秒…');
+    try {
+      var res = await VOCAB_API.post('{% url "words:api_daily_article_generate" %}', {});
+      if (res && res.success) { window.location.reload(); return; }
+      setBusy(btn, false);
+      showToast((res && res.error) || '生成失败，请重试', 'error');
+    } catch (e) {
+      setBusy(btn, false);
+      showToast('请求失败，请重试', 'error');
+    }
+  }
+  ['daGenBtn', 'daRegenBtn'].forEach(function (id) {
+    var b = document.getElementById(id);
+    if (b) b.addEventListener('click', function () { generate(b); });
+  });
+
+  if (!article || !article.passage) return;
+
+  // ---- 文章渲染 + 目标词高亮 ----
+  var words = (article.words || []).slice();
+  var wordMap = {};
+  words.forEach(function (w) { wordMap[w.w.toLowerCase()] = w; });
+  var pattern = null;
+  if (words.length) {
+    var alts = words.map(function (w) { return escapeRe(w.w); })
+      .sort(function (a, b) { return b.length - a.length; }).join('|');
+    pattern = new RegExp('(?<![A-Za-z])(' + alts + ')(?![A-Za-z])', 'gi');
+  }
+
+  function highlight(text) {
+    if (!pattern) return escapeHtml(text);
+    return text.split(pattern).map(function (part, i) {
+      return (i % 2) ? '<mark class="da-word" data-w="' + escapeHtml(part.toLowerCase()) + '">' + escapeHtml(part) + '</mark>'
+                     : escapeHtml(part);
+    }).join('');
+  }
+
+  document.getElementById('daTitle').textContent = article.title || '';
+  document.getElementById('daMeta').textContent =
+    article.date + ' · 约 ' + article.passage.split(/\s+/).length + ' 词 · 考研英语一阅读难度';
+  document.getElementById('daPassage').innerHTML =
+    paragraphs(article.passage).map(function (p) { return '<p>' + highlight(p) + '</p>'; }).join('');
+  document.getElementById('daTranslation').innerHTML =
+    '<strong style="display:block;margin-bottom:8px;">中文翻译</strong>' +
+    paragraphs(article.translation).map(function (p) { return '<p>' + escapeHtml(p) + '</p>'; }).join('');
+
+  // ---- 释义气泡 ----
+  var tip = null;
+  function hideTip() { if (tip) { tip.remove(); tip = null; } }
+  function showTip(word, anchor) {
+    hideTip();
+    if (!word) return;
+    tip = document.createElement('div');
+    tip.className = 'da-tip';
+    tip.innerHTML = '<strong>' + escapeHtml(word.w) + '</strong>' +
+      (word.ph ? '<span class="da-tip-ph">' + escapeHtml(word.ph) + '</span>' : '') +
+      '<span class="da-tip-m">' + escapeHtml(word.m) + '</span>';
+    document.body.appendChild(tip);
+    var r = anchor.getBoundingClientRect();
+    var left = Math.min(Math.max(8, r.left + window.scrollX), window.scrollX + document.documentElement.clientWidth - tip.offsetWidth - 8);
+    var top = r.bottom + window.scrollY + 6;
+    if (top + tip.offsetHeight > window.scrollY + window.innerHeight - 8) top = r.top + window.scrollY - tip.offsetHeight - 6;
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  }
+  document.getElementById('daPassage').addEventListener('click', function (e) {
+    var m = e.target.closest('.da-word');
+    if (!m) { hideTip(); return; }
+    showTip(wordMap[m.dataset.w], m);
+    e.stopPropagation();
+  });
+  document.addEventListener('click', hideTip);
+  window.addEventListener('scroll', hideTip, true);
+
+  // ---- 词表 chips：点击定位到文中首次出现 ----
+  var chipsEl = document.getElementById('daChips');
+  words.forEach(function (w) {
+    var c = document.createElement('span');
+    c.className = 'da-chip';
+    c.textContent = w.w;
+    c.title = w.m;
+    c.addEventListener('click', function () {
+      document.querySelectorAll('.da-word.da-focus').forEach(function (x) { x.classList.remove('da-focus'); });
+      document.querySelectorAll('.da-word').forEach(function (x) {
+        if (x.dataset.w === w.w.toLowerCase()) x.classList.add('da-focus');
+      });
+      var first = document.querySelector('.da-word[data-w="' + CSS.escape(w.w.toLowerCase()) + '"]');
+      if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.body.classList.remove('da-no-hl');
+      var hlBtn = document.getElementById('daHlBtn');
+      if (hlBtn) hlBtn.innerHTML = '<i class="ph ph-highlighter"></i> 隐藏高亮';
+    });
+    chipsEl.appendChild(c);
+  });
+
+  // ---- 工具按钮 ----
+  var hlBtn = document.getElementById('daHlBtn');
+  if (hlBtn) hlBtn.addEventListener('click', function () {
+    var off = document.body.classList.toggle('da-no-hl');
+    hlBtn.innerHTML = '<i class="ph ph-highlighter"></i> ' + (off ? '显示高亮' : '隐藏高亮');
+  });
+  var trBtn = document.getElementById('daTrBtn');
+  if (trBtn) trBtn.addEventListener('click', function () {
+    var hidden = document.getElementById('daTranslation').classList.toggle('hidden');
+    trBtn.innerHTML = '<i class="ph ph-translate"></i> ' + (hidden ? '显示翻译' : '隐藏翻译');
+    if (!hidden) document.getElementById('daTranslation').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+})();
+</script>
+{% endblock %}

@@ -12,7 +12,7 @@
   @keyframes donatePop { from { opacity: 0; transform: scale(.94) translateY(8px); } to { opacity: 1; transform: none; } }
 
   @media (max-width: 900px) {
-    .feat-grid, .action-grid, .about-links { grid-template-columns: 1fr; }
+    .action-grid, .about-links { grid-template-columns: 1fr; }
     .about-stats { grid-template-columns: 1fr; }
   }
   /* 窄屏下设置导航由 style.css 中的 @media (max-width: 820px) 负责：
@@ -167,8 +167,31 @@
 
       <p class="settings-sub">
         集中管理用于 <strong>AI 单词导入（图片 / 文本 / 文件识别）、AI 复审、速记生成、小助手问答</strong> 的模型。
-        未单独指定时各功能自动使用「已启用」的模型。{% if server_mode %}可在下方为各功能选择个人模型或站点提供的公共模型。个人 API 密钥加密保存在你的账户数据库中。{% else %}API 密钥仅保存在本机数据库，不会上传服务器。{% endif %}
+        未单独指定时各功能自动使用「已启用」的模型。{% if server_mode %}可在下方为各功能选择个人模型或站点提供的公共模型。个人 API 密钥加密保存在你的账户数据库中。{% else %}桌面版可连接本机运行的模型。公共模型和激励额度可在网页端使用。{% endif %}
       </p>
+
+      {% if server_mode %}
+      <!-- 专属 Token 激励计划申请与管理 -->
+      <div id="grantProgramSection" style="margin-bottom: 16px; padding: 14px 16px; border-radius: 8px; background: rgba(59, 130, 246, 0.05); border: 1px solid rgba(59, 130, 246, 0.2);">
+        <div class="flex justify-between items-center" style="margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <i class="ph ph-sparkle" style="color: var(--c-primary); font-size: 1.2rem;"></i>
+            <strong style="font-size: 0.95rem;">专属 Token 激励计划</strong>
+            <span id="grantPlanBadge" class="portal-pill" style="font-size: 0.75rem;">查询中...</span>
+          </div>
+          <div id="grantPlanActions" style="display: flex; gap: 8px; align-items: center;"></div>
+        </div>
+        <div id="grantPlanDesc" class="text-sm text-secondary" style="line-height: 1.5;"></div>
+        <div id="grantPlanApplyForm" class="hidden" style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed rgba(59, 130, 246, 0.25);">
+          <div style="font-size: 0.85rem; margin-bottom: 6px; color: var(--c-text-2);">申请附言 / 学习目标（选填）：</div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <input type="text" id="grantApplyReason" class="form-input text-sm" placeholder="例如：每日背词 50+ 个，冲刺 12 月考研 / 雅思" style="flex: 1; min-width: 220px;">
+            <button class="btn btn-primary btn-sm" onclick="submitGrantApplication()"><i class="ph ph-paper-plane-tilt"></i> 提交申请</button>
+            <button class="btn btn-secondary btn-sm" onclick="toggleGrantApplyForm(false)">取消</button>
+          </div>
+        </div>
+      </div>
+      {% endif %}
 
       <div class="flex justify-between items-center" style="margin-bottom: 12px;">
         <span class="text-sm text-secondary"><span id="modelCount">0</span> 个模型</span>
@@ -177,72 +200,104 @@
 
       <div id="modelList" class="flex flex-col" style="gap: 8px;"></div>
 
-      <!-- 各功能指定模型 -->
-      <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--c-border-light);">
-        <div class="form-label" style="margin-bottom: 10px;">各功能使用的模型</div>
-        <div class="feat-grid">
-          <div class="feat-item">
-            <div class="feat-head"><i class="ph ph-image" style="color: var(--c-green);"></i> 导入识别模型</div>
-            <div class="feat-desc">AI 单词导入（图片 / 文本 / 文件）识别使用的模型</div>
-            <select id="recognizeModelSelect" class="form-input" onchange="saveFeatureModel('recognize_model', this.value)">
+      <!-- 释义默写判定：方式 + 判定模型（方式选「本地比对」时收起模型行） -->
+      <div class="ai-meaning-block">
+        <div class="ai-meaning-row">
+          <div>
+            <div class="ai-func-name">释义默写判定</div>
+            <div class="ai-func-hint" id="meaningCheckModeHint">「看英文写中文意思」的判定方式</div>
+          </div>
+          <select id="meaningCheckMode" class="form-input ai-func-select" onchange="saveMeaningCheckMode(this.value)">
+            <option value="ai" {% if settings.use_ai_meaning_check %}selected{% endif %}>AI 判定（推荐）</option>
+            <option value="local" {% if not settings.use_ai_meaning_check %}selected{% endif %}>本地比对（离线）</option>
+          </select>
+        </div>
+        <div class="ai-meaning-row ai-meaning-model-row" id="meaningCheckModelRow">
+          <div>
+            <div class="ai-func-name">判定模型</div>
+            <div class="ai-func-hint">AI 判定使用的模型，默认自动选用</div>
+          </div>
+          <select id="meaningCheckModelSelect" class="form-input ai-func-select" onchange="saveFeatureModel('meaning_check_model', this.value)">
+            <option value="">自动（使用第一个启用的模型）</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 按功能指定模型：默认折叠，展开后单列三组 -->
+      <div class="ai-func-collapse">
+        <button type="button" class="ai-func-toggle" id="aiFuncToggle" aria-expanded="false" aria-controls="aiFuncPanel" onclick="toggleAIFuncPanel()">
+          <i class="ph ph-caret-right" id="aiFuncToggleIcon"></i>
+          <span>按功能指定模型</span>
+          <span class="ai-func-toggle-hint" id="aiFuncToggleHint"></span>
+        </button>
+
+        <div id="aiFuncPanel" class="ai-func-panel" hidden>
+          <div class="ai-func-group-title">词汇导入</div>
+          <div class="ai-func-row">
+            <div>
+              <div class="ai-func-name">导入识别</div>
+              <div class="ai-func-hint">AI 单词导入（图片 / 文本 / 文件）识别</div>
+            </div>
+            <select id="recognizeModelSelect" class="form-input ai-func-select" onchange="saveFeatureModel('recognize_model', this.value)">
               <option value="">自动（使用第一个启用的模型）</option>
             </select>
           </div>
-          <div class="feat-item">
-            <div class="feat-head"><i class="ph ph-seal-check" style="color: var(--c-green);"></i> 复审模型</div>
-            <div class="feat-desc">AI 复审（二次校验识别结果）使用的模型</div>
-            <select id="reviewModelSelect" class="form-input" onchange="saveFeatureModel('review_model', this.value)">
+          <div class="ai-func-row">
+            <div>
+              <div class="ai-func-name">复审</div>
+              <div class="ai-func-hint">AI 复审（二次校验识别结果）</div>
+            </div>
+            <select id="reviewModelSelect" class="form-input ai-func-select" onchange="saveFeatureModel('review_model', this.value)">
               <option value="">自动（使用第一个启用的模型）</option>
             </select>
           </div>
-          <div class="feat-item">
-            <div class="feat-head"><i class="ph ph-lightning" style="color: var(--c-green);"></i> 速记生成模型</div>
-            <div class="feat-desc">背诵卡「AI 速记」生成使用的模型</div>
-            <select id="quickMemoryModelSelect" class="form-input" onchange="saveFeatureModel('quick_memory_model', this.value)">
+
+          <div class="ai-func-group-title">背诵与复习</div>
+          <div class="ai-func-row">
+            <div>
+              <div class="ai-func-name">速记</div>
+              <div class="ai-func-hint">背诵卡「AI 速记」生成</div>
+            </div>
+            <select id="quickMemoryModelSelect" class="form-input ai-func-select" onchange="saveFeatureModel('quick_memory_model', this.value)">
               <option value="">自动（使用第一个启用的模型）</option>
             </select>
           </div>
-          <div class="feat-item">
-            <div class="feat-head"><i class="ph ph-pencil-simple" style="color: var(--c-green);"></i> 释义默写判定模型</div>
-            <div class="feat-desc">「看英文写中文意思」AI 判定使用的模型</div>
-            <select id="meaningCheckModelSelect" class="form-input" onchange="saveFeatureModel('meaning_check_model', this.value)">
+          <div class="ai-func-row">
+            <div>
+              <div class="ai-func-name">小助手</div>
+              <div class="ai-func-hint">背诵 / 复习中小助手问答，切换后立即生效</div>
+            </div>
+            <select id="assistantModelSelect" class="form-input ai-func-select" onchange="saveFeatureModel('assistant_model', this.value)">
               <option value="">自动（使用第一个启用的模型）</option>
             </select>
           </div>
-          <div class="feat-item">
-            <div class="feat-head"><i class="ph ph-chat-circle-text" style="color: var(--c-green);"></i> 小助手模型</div>
-            <div class="feat-desc">背诵 / 复习中小助手问答使用的模型，切换后立即生效</div>
-            <select id="assistantModelSelect" class="form-input" onchange="saveFeatureModel('assistant_model', this.value)">
+          <div class="ai-func-row">
+            <div>
+              <div class="ai-func-name">词性学习</div>
+              <div class="ai-func-hint">词性记忆「AI 讲解 / 开放题判定 / 词族候选生成」</div>
+            </div>
+            <select id="posLearningModelSelect" class="form-input ai-func-select" onchange="saveFeatureModel('pos_learning_model', this.value)">
+              <option value="">自动 · 跟随复审</option>
+            </select>
+          </div>
+
+          <div class="ai-func-group-title">写作与翻译</div>
+          <div class="ai-func-row">
+            <div>
+              <div class="ai-func-name">考研写作工坊</div>
+              <div class="ai-func-hint">「AI 代写 / AI 批改 / 翻译拆解 / 命题规律分析」，切换后立即生效</div>
+            </div>
+            <select id="examModelSelect" class="form-input ai-func-select" onchange="saveFeatureModel('exam_model', this.value)">
               <option value="">自动（使用第一个启用的模型）</option>
             </select>
           </div>
-          <div class="feat-item">
-            <div class="feat-head"><i class="ph ph-pen-nib" style="color: var(--c-red);"></i> 考研写作工坊模型</div>
-            <div class="feat-desc">写作工坊「AI 代写 / AI 批改 / 翻译拆解 / 命题规律分析」使用的模型，切换后立即生效</div>
-            <select id="examModelSelect" class="form-input" onchange="saveFeatureModel('exam_model', this.value)">
-              <option value="">自动（使用第一个启用的模型）</option>
-            </select>
-          </div>
-          <div class="feat-item">
-            <div class="feat-head"><i class="ph ph-text-t" style="color: var(--c-blue);"></i> 六级汉译英模型</div>
-            <div class="feat-desc">六级翻译「真题解析 / 译文批改 / AI 专项组卷」使用的模型；不选时自动继承考研写作工坊模型</div>
-            <select id="cet6TranslationModelSelect" class="form-input" onchange="saveFeatureModel('cet6_translation_model', this.value)">
-              <option value="">自动（继承考研写作工坊模型）</option>
-            </select>
-          </div>
-          <div class="feat-item">
-            <div class="feat-head"><i class="ph ph-brackets-round" style="color: var(--c-blue);"></i> 词性学习模型</div>
-            <div class="feat-desc">词性记忆「AI 讲解 / 开放题判定 / 词族候选生成」使用的模型；不选时自动继承复审模型</div>
-            <select id="posLearningModelSelect" class="form-input" onchange="saveFeatureModel('pos_learning_model', this.value)">
-              <option value="">自动（继承复审模型）</option>
-            </select>
-          </div>
-          <div class="feat-item">
-            <div class="feat-head"><i class="ph ph-pencil-simple" style="color: var(--c-green);"></i> 释义默写判定方式</div>
-            <div class="feat-desc">AI 判定更灵活（识别同义词 / 部分正确），本地比对不依赖网络</div>
-            <select id="meaningCheckMode" class="form-input" onchange="saveMeaningCheckMode(this.value)">
-              <option value="ai" {% if settings.use_ai_meaning_check %}selected{% endif %}>AI 判定（推荐）</option>
-              <option value="local" {% if not settings.use_ai_meaning_check %}selected{% endif %}>本地比对（离线）</option>
+          <div class="ai-func-row">
+            <div>
+              <div class="ai-func-name">六级汉译英</div>
+              <div class="ai-func-hint">六级翻译「真题解析 / 译文批改 / AI 专项组卷」</div>
+            </div>
+            <select id="cet6TranslationModelSelect" class="form-input ai-func-select" onchange="saveFeatureModel('cet6_translation_model', this.value)">
+              <option value="">自动 · 跟随考研写作工坊</option>
             </select>
           </div>
         </div>
@@ -378,10 +433,9 @@
           <div class="stat-value">{{ app_version }}</div>
           {% if not server_mode %}
           <div class="stat-label">
-            <button type="button" class="update-check-btn" id="checkUpdateBtn" onclick="checkUpdate()">
-              <i class="ph ph-arrows-clockwise"></i> 检查更新
-            </button>
-            <span class="update-check-status" id="updateCheckStatus" role="status" aria-live="polite">尚未检查</span>
+            <a class="update-check-btn" href="https://github.com/qiuzxxxxx/word/releases/latest" target="_blank" rel="noopener">
+              <i class="ph ph-arrow-square-out"></i> 在浏览器查看更新
+            </a>
           </div>
           {% endif %}
         </div>
@@ -390,15 +444,14 @@
             <span class="stat-icon stat-icon--blue"><i class="ph ph-stack"></i></span>
             <span class="about-stat-title">技术栈</span>
           </div>
-          <div class="stat-value" style="font-size: 1rem;">Django · ECharts</div>
-          <div class="stat-label">{% if server_mode %}浏览器 · TTS{% else %}WebView2 · TTS{% endif %}</div>
+          <div class="stat-value" style="font-size: 1rem;">Django 和 Python</div>
         </div>
         <div class="stat-card">
           <div class="stat-card-head">
             <span class="stat-icon stat-icon--green"><i class="ph ph-calendar-check"></i></span>
             <span class="about-stat-title">最后更新</span>
           </div>
-          <div class="stat-value">2026-11-22</div>
+          <div class="stat-value">{{ app_release_date }}</div>
         </div>
       </div>
 
@@ -872,6 +925,9 @@ document.addEventListener('DOMContentLoaded', function () {
   initFontButtons();
   initSettingsTabs();
   loadAIModels();
+  restoreAIFuncPanel();
+  // 初始按服务端配置同步「判定模型」行可见性（加载设置前先按模板渲染态兜底）
+  applyMeaningModelRowVisibility(document.getElementById('meaningCheckMode').value === 'ai');
   // 主题下拉同步为当前应用的主题
   var themeSel = document.getElementById('themeSelect');
   if (themeSel) {
@@ -993,11 +1049,6 @@ function changeTheme(theme) {
 // ===== Voice Settings =====
 function initVoiceButtons() {
   var currentVoice = '{% if settings.voice_type %}{{ settings.voice_type }}{% else %}us{% endif %}';
-  // 同步给 TTS 引擎（tts.js 从 localStorage 读取）
-  try {
-    window.vocabLocalStorage.setItem('vocab-voice', currentVoice);
-    window.vocabLocalStorage.setItem('vocab-rate', String({{ settings.speech_rate|default:1.0 }}));
-  } catch (e) {}
   document.querySelectorAll('.voice-btn').forEach(function (btn) {
     btn.className = 'btn btn-secondary voice-btn';
   });
@@ -1021,20 +1072,16 @@ async function savePronunciationSettings() {
   var speechRate = parseFloat(document.getElementById('speechRate').value);
   var autoRead = document.getElementById('autoReadToggle').checked;
 
-  // 本地立即生效，供 tts.js 读取
+  var preferences = {
+    pronunciation_on: pronunciationOn,
+    voice_type: voice,
+    speech_rate: speechRate,
+    auto_read: autoRead,
+  };
   try {
-    window.vocabLocalStorage.setItem('vocab-voice', voice);
-    window.vocabLocalStorage.setItem('vocab-rate', String(speechRate));
-  } catch (e) {}
-
-  try {
-    var res = await VOCAB_API.post('/api/settings/', {
-      pronunciation_on: pronunciationOn,
-      voice_type: voice,
-      speech_rate: speechRate,
-      auto_read: autoRead,
-    });
+    var res = await VOCAB_API.post('/api/settings/', preferences);
     if (res.success) {
+      window.VOCAB_UPDATE_PRONUNCIATION(preferences);
       showToast('发音设置已保存', 'success');
     } else {
       showToast(res.error || '保存失败', 'error');
@@ -1209,10 +1256,12 @@ function loadAIModels() {
     aiModels = (res && res.models) || [];
     renderModelList();
     loadFeatureModels();
+    loadGrantProgramStatus();
     return aiModels;
   }).catch(function () {
     aiModels = [];
     renderModelList();
+    loadGrantProgramStatus();
     return aiModels;
   });
 }
@@ -1223,10 +1272,10 @@ window.aiModelModalOnSaved = function () {
 };
 
 // ===== 各功能模型 =====
-function fillModelSelect(selId, value) {
+function fillModelSelect(selId, value, autoLabel) {
   var sel = document.getElementById(selId);
   if (!sel) return;
-  var opts = '<option value="">自动（使用第一个启用的模型）</option>';
+  var opts = '<option value="">' + (autoLabel || '自动（使用第一个启用的模型）') + '</option>';
   aiModels.forEach(function (m) {
     var name = m.display_name || m.model_id;
     opts += '<option value="' + m.id + '"' + (m.enabled ? '' : ' disabled') + '>'
@@ -1245,8 +1294,9 @@ function loadFeatureModels() {
     fillModelSelect('quickMemoryModelSelect', res.quick_memory_model_id);
     fillModelSelect('meaningCheckModelSelect', res.meaning_check_model_id);
     fillModelSelect('examModelSelect', res.exam_model_id);
-    fillModelSelect('cet6TranslationModelSelect', res.cet6_translation_model_id);
-    fillModelSelect('posLearningModelSelect', res.pos_learning_model_id);
+    fillModelSelect('cet6TranslationModelSelect', res.cet6_translation_model_id, '自动 · 跟随考研写作工坊');
+    fillModelSelect('posLearningModelSelect', res.pos_learning_model_id, '自动 · 跟随复审');
+    applyMeaningModelRowVisibility(!!res.use_ai_meaning_check);
   }).catch(function () {});
 }
 
@@ -1261,9 +1311,43 @@ function saveFeatureModel(field, val) {
 
 function saveMeaningCheckMode(val) {
   VOCAB_API.post('/api/settings/', { use_ai_meaning_check: val === 'ai' }).then(function (res) {
-    if (res.success) showToast('释义判定方式已更新', 'success');
+    if (res.success) {
+      applyMeaningModelRowVisibility(val === 'ai');
+      showToast('释义判定方式已更新', 'success');
+    }
     else showToast(res.error || '保存失败', 'error');
   }).catch(function () { showToast('请求失败', 'error'); });
+}
+
+// 释义判定选「本地比对」时收起判定模型行，切回 AI 判定时恢复（select 值保留不动）
+function applyMeaningModelRowVisibility(useAi) {
+  var row = document.getElementById('meaningCheckModelRow');
+  if (row) row.hidden = !useAi;
+}
+
+// ===== 按功能指定模型 折叠面板 =====
+function toggleAIFuncPanel() {
+  var panel = document.getElementById('aiFuncPanel');
+  var btn = document.getElementById('aiFuncToggle');
+  var icon = document.getElementById('aiFuncToggleIcon');
+  if (!panel || !btn) return;
+  var willOpen = panel.hidden;
+  panel.hidden = !willOpen;
+  btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  if (icon) icon.className = willOpen ? 'ph ph-caret-down' : 'ph ph-caret-right';
+  try { localStorage.setItem('settings_aiFuncPanel_open', willOpen ? '1' : '0'); } catch (e) {}
+}
+
+function restoreAIFuncPanel() {
+  var open = false;
+  try { open = localStorage.getItem('settings_aiFuncPanel_open') === '1'; } catch (e) {}
+  if (!open) return;
+  var panel = document.getElementById('aiFuncPanel');
+  var btn = document.getElementById('aiFuncToggle');
+  var icon = document.getElementById('aiFuncToggleIcon');
+  if (panel) panel.hidden = false;
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+  if (icon) icon.className = 'ph ph-caret-down';
 }
 
 function healthBadgeHtml(h) {
@@ -1308,23 +1392,33 @@ function renderModelList() {
   }
   list.innerHTML = aiModels.map(function (m) {
     var p = aiProviderInfo(m.provider);
+    var isPub = m.is_public;
+    var isGrant = m.is_grant;
+    var sourceLabel = m.is_remote ? '网页模型 · 密钥由服务器保管' : (isPub ? '站点公共模型' : (isGrant ? '专属激励模型' : escapeHtml(p.name) + ' · ' + (m.has_key ? '密钥已保存' : '未设置密钥')));
+    var badge = isGrant ? '<span class="portal-pill portal-pill--good" style="margin-left: 6px; font-size: 0.72rem; padding: 2px 6px;"><i class="ph ph-sparkle"></i> 专属激励</span>' : '';
+    var warningHtml = isGrant ? '<div style="margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.3); font-size: 0.8rem; color: #991b1b; display: flex; align-items: center; gap: 6px;"><i class="ph ph-warning-octagon" style="color: #dc2626; flex-shrink: 0;"></i> <span><strong>如发现用技术手段获取apikey将其用于其他将永久封禁用户</strong>。该 Token 为管理员专属激励额度，仅限在本站内使用。</span></div>' : '';
+
     return '<div class="card" style="padding: 12px;">' +
       '<div class="flex justify-between items-center">' +
         '<div style="min-width: 0;">' +
-          '<strong>' + escapeHtml(m.display_name || m.model_id) + '</strong> ' + visionTag(m) +
-          '<div class="text-sm text-secondary" style="margin-top: 2px;">' + (m.is_public ? '站点公共模型' : escapeHtml(p.name) + ' · ' + (m.has_key ? '密钥已保存' : '未设置密钥')) + ' · ' + escapeHtml(m.model_id) + ' · ' + escapeHtml(m.context || '128K') + '</div>' +
+          '<strong>' + escapeHtml(m.display_name || m.model_id) + '</strong> ' + visionTag(m) + badge +
+          '<div class="text-sm text-secondary" style="margin-top: 2px;">' + sourceLabel + ' · ' + escapeHtml(m.model_id) + ' · ' + escapeHtml(m.context || '128K') + '</div>' +
         '</div>' +
         '<div class="flex items-center gap-2">' +
           modelHealthSpan(m) +
           '<span class="text-sm" style="color: ' + (m.enabled ? 'var(--c-green)' : 'var(--c-text-3)') + ';">' + (m.enabled ? '已启用' : '已禁用') + '</span>' +
-          (m.is_public ?
-            '<button class="btn btn-sm btn-secondary" id="testModelBtn' + m.id + '" onclick="testSavedModel(' + m.id + ')" title="测试该公共模型的连接"><i class="ph ph-plugs-connected"></i> 测试</button>' :
-            '<label class="switch"><input type="checkbox" ' + (m.enabled ? 'checked' : '') + ' onchange="toggleAIModel(' + m.id + ')"><span class="slider"></span></label>' +
-            '<button class="btn btn-sm btn-secondary" id="testModelBtn' + m.id + '" onclick="testSavedModel(' + m.id + ')" title="测试该模型的 API 连接"><i class="ph ph-plugs-connected"></i></button>' +
-            '<button class="btn btn-sm btn-secondary" onclick="editAIModel(' + m.id + ')" title="编辑模型"><i class="ph ph-pencil-simple"></i></button>' +
-            '<button class="btn btn-sm btn-danger" onclick="deleteAIModel(' + m.id + ')" title="删除模型"><i class="ph ph-trash"></i></button>') +
+          ((isPub || m.is_remote) ?
+            '<button class="btn btn-sm btn-secondary" id="testModelBtn' + m.id + '" onclick="testSavedModel(' + m.id + ')" title="测试该模型的连接"><i class="ph ph-plugs-connected"></i> 测试</button>' :
+            (isGrant ?
+              '<button class="btn btn-sm btn-secondary" id="testModelBtn' + m.id + '" onclick="testSavedModel(' + m.id + ')" title="测试专属激励模型连接"><i class="ph ph-plugs-connected"></i> 测试</button>' +
+              '<button class="btn btn-sm btn-ghost" onclick="cancelGrantModel(' + m.id + ')" style="color: var(--c-red); font-size: 0.8rem;" title="取消并放弃该专属 Token"><i class="ph ph-x-circle"></i> 取消专属Token</button>' :
+              '<label class="switch"><input type="checkbox" ' + (m.enabled ? 'checked' : '') + ' onchange="toggleAIModel(' + m.id + ')"><span class="slider"></span></label>' +
+              '<button class="btn btn-sm btn-secondary" id="testModelBtn' + m.id + '" onclick="testSavedModel(' + m.id + ')" title="测试该模型的 API 连接"><i class="ph ph-plugs-connected"></i></button>' +
+              '<button class="btn btn-sm btn-secondary" onclick="editAIModel(' + m.id + ')" title="编辑模型"><i class="ph ph-pencil-simple"></i></button>' +
+              '<button class="btn btn-sm btn-danger" onclick="deleteAIModel(' + m.id + ')" title="删除模型"><i class="ph ph-trash"></i></button>')) +
         '</div>' +
       '</div>' +
+      warningHtml +
       '<div id="testModelStatus' + m.id + '" class="text-sm" style="margin-top: 6px; display: none;"></div>' +
     '</div>';
   }).join('');
@@ -1392,14 +1486,15 @@ async function testSavedModel(id) {
       model_id: id,
     });
     if (res && res.success) {
-      btn.innerHTML = isPub
+      btn.innerHTML = (isPub || m.is_grant)
         ? '<i class="ph ph-check-circle" style="color: var(--c-green);"></i> 成功'
         : '<i class="ph ph-check-circle" style="color: var(--c-green);"></i>';
       status.style.color = 'var(--c-green)';
-      status.innerHTML = '<i class="ph ph-check-circle"></i> 连接成功（' + ts + '）：' + (isPub ? '公共模型连接正常，随时可调用' : '密钥有效，模型可正常调用');
+      var successMsg = m.is_grant ? '专属激励模型连接正常，随时可调用' : (isPub ? '公共模型连接正常，随时可调用' : '密钥有效，模型可正常调用');
+      status.innerHTML = '<i class="ph ph-check-circle"></i> 连接成功（' + ts + '）：' + successMsg;
       showToast('「' + (m.display_name || m.model_id) + '」连接成功', 'success');
     } else {
-      btn.innerHTML = isPub
+      btn.innerHTML = (isPub || m.is_grant)
         ? '<i class="ph ph-x-circle" style="color: var(--c-red);"></i> 失败'
         : '<i class="ph ph-x-circle" style="color: var(--c-red);"></i>';
       status.style.color = 'var(--c-red)';
@@ -1424,6 +1519,113 @@ async function testSavedModel(id) {
       }
     }, 3500);
   }
+}
+
+// ===== 专属 Token 激励计划 =====
+function loadGrantProgramStatus() {
+  var badge = document.getElementById('grantPlanBadge');
+  var desc = document.getElementById('grantPlanDesc');
+  var actions = document.getElementById('grantPlanActions');
+  if (!badge || !desc || !actions) return;
+
+  VOCAB_API.get('/api/token-grant/apply/').then(function(res) {
+    if (!res || !res.success) return;
+    if (res.has_grant) {
+      badge.className = 'portal-pill portal-pill--good';
+      badge.innerHTML = '<i class="ph ph-check-circle"></i> 已加入激励计划（拥有 ' + res.grant_count + ' 个专属 Token）';
+      desc.textContent = '您当前已享有管理员配置的专属高额度 Token。可在下方模型列表中直接使用或测试连接。';
+      actions.innerHTML = '<button class="btn btn-sm btn-secondary" onclick="cancelAllMyGrants()" style="color: var(--c-red);"><i class="ph ph-x-circle"></i> 退出计划并取消专属Token</button>';
+    } else if (res.application && res.application.status === 'pending') {
+      badge.className = 'portal-pill portal-pill--warn';
+      badge.innerHTML = '<i class="ph ph-clock"></i> 申请审核中';
+      desc.innerHTML = '已于 <strong>' + escapeHtml(res.application.created_at) + '</strong> 提交申请' + (res.application.reason ? ('（附言：' + escapeHtml(res.application.reason) + '）') : '') + '，待管理员核对后为您配置专属 Token。';
+      actions.innerHTML = '<button class="btn btn-sm btn-secondary" onclick="withdrawGrantApplication()"><i class="ph ph-arrow-u-up-left"></i> 撤回申请</button>';
+    } else if (res.application && res.application.status === 'rejected') {
+      badge.className = 'portal-pill';
+      badge.innerHTML = '<i class="ph ph-x-circle"></i> 上次申请未通过';
+      desc.textContent = '您上次的申请未通过核对。您可以重新完善学习目标并再次提交申请。';
+      actions.innerHTML = '<button class="btn btn-sm btn-primary" onclick="toggleGrantApplyForm(true)"><i class="ph ph-paper-plane-tilt"></i> 重新申请加入</button>';
+    } else {
+      badge.className = 'portal-pill';
+      badge.textContent = '未加入';
+      desc.textContent = '专属激励计划由管理员提供独立且高额度的 AI 模型 Token，帮助每日高频背词与备考用户免费使用高质量模型。';
+      actions.innerHTML = '<button class="btn btn-sm btn-primary" onclick="toggleGrantApplyForm(true)"><i class="ph ph-hand-waving"></i> 申请加入激励计划</button>';
+    }
+  }).catch(function(e) {
+    // ignore
+  });
+}
+
+function toggleGrantApplyForm(show) {
+  var form = document.getElementById('grantPlanApplyForm');
+  if (!form) return;
+  if (show) {
+    form.classList.remove('hidden');
+    document.getElementById('grantApplyReason').focus();
+  } else {
+    form.classList.add('hidden');
+  }
+}
+
+function submitGrantApplication() {
+  var reason = (document.getElementById('grantApplyReason').value || '').trim();
+  VOCAB_API.post('/api/token-grant/apply/', { reason: reason }).then(function(res) {
+    if (res && res.success) {
+      showToast(res.message || '申请已提交！', 'success');
+      toggleGrantApplyForm(false);
+      loadGrantProgramStatus();
+    } else {
+      showToast((res && res.error) || '提交失败', 'error');
+    }
+  }).catch(function(e) {
+    showToast((e && e.error) || '网络请求异常', 'error');
+  });
+}
+
+function withdrawGrantApplication() {
+  if (!confirm('确定撤回加入专属激励计划的申请吗？')) return;
+  VOCAB_API.del('/api/token-grant/apply/').then(function(res) {
+    if (res && res.success) {
+      showToast(res.message || '已撤回申请', 'success');
+      loadGrantProgramStatus();
+    } else {
+      showToast((res && res.error) || '撤回失败', 'error');
+    }
+  }).catch(function(e) {
+    showToast((e && e.error) || '撤回失败', 'error');
+  });
+}
+
+function cancelGrantModel(id) {
+  var m = aiModels.find(function(x) { return x.id === id; });
+  if (!m) return;
+  if (!confirm('确定取消专属激励 Token「' + (m.display_name || m.model_id) + '」吗？\n取消后将无法再使用该模型。')) return;
+  VOCAB_API.post('/api/token-grant/cancel/', { grant_id: m.grant_id || null }).then(function(res) {
+    if (res && res.success) {
+      showToast(res.message || '已取消专属 Token', 'success');
+      loadAIModels();
+      loadGrantProgramStatus();
+    } else {
+      showToast((res && res.error) || '取消失败', 'error');
+    }
+  }).catch(function(e) {
+    showToast((e && e.error) || '操作失败', 'error');
+  });
+}
+
+function cancelAllMyGrants() {
+  if (!confirm('确定要退出专属激励计划并取消所有已分配的专属 Token 吗？')) return;
+  VOCAB_API.post('/api/token-grant/cancel/', {}).then(function(res) {
+    if (res && res.success) {
+      showToast(res.message || '已退出专属激励计划', 'success');
+      loadAIModels();
+      loadGrantProgramStatus();
+    } else {
+      showToast((res && res.error) || '操作失败', 'error');
+    }
+  }).catch(function(e) {
+    showToast((e && e.error) || '操作失败', 'error');
+  });
 }
 
 // ===== AI 成本追踪 =====

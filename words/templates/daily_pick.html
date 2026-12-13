@@ -30,7 +30,7 @@
 
   .unit-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
   .unit-chip {
-    padding: 6px 14px; border-radius: 999px; cursor-pointer; user-select: none;
+    padding: 6px 14px; border-radius: 999px; cursor: pointer; user-select: none;
     border: 1px solid var(--c-border); background: var(--c-surface);
     color: var(--c-text-2); font-size: var(--fs-sm); font-weight: 600;
     transition: all .15s;
@@ -225,6 +225,23 @@
     {% endfor %}
     <span class="unit-chip" data-unit="picked"><i class="ph ph-check"></i> 只看已选</span>
   </div>
+
+  <!-- 当前单元一键全选与统计操作条 -->
+  <div class="unit-action-bar" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; padding: 7px 14px; background: var(--c-surface-2); border-radius: var(--radius-sm); border: 1px solid var(--c-border-light);">
+    <div class="portal-muted text-sm" style="display: flex; align-items: center; gap: 6px;">
+      <i class="ph ph-stack" style="color: var(--c-blue); font-size: 1.1rem;"></i>
+      <span>当前查看：<strong id="currentUnitTitle" style="color: var(--c-text);">全部单元</strong>（共 <span id="currentUnitTotal">0</span> 词，已选 <span id="currentUnitPicked" style="font-weight: 700; color: var(--c-blue);">0</span> 词）</span>
+    </div>
+    <div style="display: flex; gap: 8px; align-items: center;">
+      <button type="button" class="btn btn-secondary btn-sm" id="selectUnitAllBtn" title="将当前单元的所有单词加入今日自选">
+        <i class="ph ph-check-square"></i> <span id="selectUnitAllBtnText">选择当前单元全部</span>
+      </button>
+      <button type="button" class="btn btn-ghost btn-sm" id="deselectUnitAllBtn" style="display: none;" title="将当前单元已选单词从自选中移出">
+        <i class="ph ph-square"></i> 取消全选当前单元
+      </button>
+    </div>
+  </div>
+
   <div class="pick-list" id="pickList"></div>
 </div>
 {% endblock %}
@@ -302,6 +319,76 @@
         ' 条，请选择单元或搜索定位</div>';
     }
     listEl.innerHTML = html;
+    updateUnitActionBar();
+  }
+
+  function getCurrentUnitWords() {
+    var keyword = document.getElementById('searchInput').value.trim().toLowerCase();
+    if (keyword) {
+      return WORDS.filter(function (w) {
+        return w.w.toLowerCase().indexOf(keyword) !== -1 ||
+               (w.m || '').toLowerCase().indexOf(keyword) !== -1;
+      });
+    }
+    if (currentUnit === 'picked') {
+      return WORDS.filter(function (w) { return picked.has(w.id); });
+    }
+    if (currentUnit === 'all') {
+      return WORDS;
+    }
+    var u = parseInt(currentUnit, 10);
+    return WORDS.filter(function (w) { return w.u === u; });
+  }
+
+  function updateUnitActionBar() {
+    var titleEl = document.getElementById('currentUnitTitle');
+    var totalEl = document.getElementById('currentUnitTotal');
+    var pickedEl = document.getElementById('currentUnitPicked');
+    var selectBtn = document.getElementById('selectUnitAllBtn');
+    var selectText = document.getElementById('selectUnitAllBtnText');
+    var deselectBtn = document.getElementById('deselectUnitAllBtn');
+
+    if (!titleEl) return;
+    var currentWords = getCurrentUnitWords();
+    var keyword = document.getElementById('searchInput').value.trim();
+    if (keyword) {
+      titleEl.textContent = '搜索结果';
+    } else if (currentUnit === 'all') {
+      titleEl.textContent = '全部单元';
+    } else if (currentUnit === 'picked') {
+      titleEl.textContent = '已选单词';
+    } else {
+      titleEl.textContent = 'Unit ' + currentUnit;
+    }
+
+    var totalCount = currentWords.length;
+    var pickedCount = 0;
+    for (var i = 0; i < totalCount; i++) {
+      if (picked.has(currentWords[i].id)) pickedCount++;
+    }
+
+    totalEl.textContent = totalCount;
+    pickedEl.textContent = pickedCount;
+
+    if (totalCount === 0) {
+      selectBtn.style.display = 'none';
+      deselectBtn.style.display = 'none';
+    } else {
+      var isAllPicked = pickedCount === totalCount;
+      if (isAllPicked) {
+        selectBtn.style.display = 'none';
+      } else {
+        selectBtn.style.display = 'inline-flex';
+        var label = (currentUnit === 'all' || keyword) ? '全部' : ('Unit ' + currentUnit + ' 全部');
+        selectText.textContent = '选择' + label + ' (' + totalCount + '词)';
+      }
+
+      if (pickedCount > 0) {
+        deselectBtn.style.display = 'inline-flex';
+      } else {
+        deselectBtn.style.display = 'none';
+      }
+    }
   }
 
   function refreshCount() {
@@ -332,6 +419,7 @@
     if (willPick) picked.add(id); else picked.delete(id);
     if (row) row.classList.toggle('picked', willPick);
     refreshCount();
+    updateUnitActionBar();
     VOCAB_API.post('/api/daily-picks/toggle/', { word_id: id }).then(function (res) {
       if (!res || !res.success) throw new Error('fail');
       // 单次勾选本地乐观态与服务端一致，无需同步；total 仅用于异常排查
@@ -340,11 +428,85 @@
       if (willPick) picked.delete(id); else picked.add(id);
       if (row) row.classList.toggle('picked', !willPick);
       refreshCount();
+      updateUnitActionBar();
       if (window.appToast) appToast('操作失败，请检查网络后重试', 'error');
       // 「只看已选」下移除后需重渲染
       if (currentUnit === 'picked') render();
     });
   }
+
+  // 单元全选与取消全选
+  document.getElementById('selectUnitAllBtn').addEventListener('click', async function () {
+    var btn = this;
+    var words = getCurrentUnitWords();
+    var toAdd = [];
+    for (var i = 0; i < words.length; i++) {
+      if (!picked.has(words[i].id)) {
+        toAdd.push(words[i].id);
+        picked.add(words[i].id);
+      }
+    }
+    if (!toAdd.length) return;
+    listEl.querySelectorAll('.pick-row').forEach(function (row) {
+      var id = parseInt(row.getAttribute('data-id'), 10);
+      if (picked.has(id)) row.classList.add('picked');
+    });
+    refreshCount();
+    updateUnitActionBar();
+    if (currentUnit === 'picked') render();
+    btn.disabled = true;
+    try {
+      var res = await VOCAB_API.post('/api/daily-picks/batch/', { word_ids: toAdd, action: 'add' });
+      if (res && res.success) {
+        if (window.appToast) appToast('已将当前 ' + toAdd.length + ' 词全部加入今日自选', 'success');
+      } else {
+        throw new Error((res && res.error) || 'fail');
+      }
+    } catch (err) {
+      for (var j = 0; j < toAdd.length; j++) picked.delete(toAdd[j]);
+      refreshCount();
+      render();
+      if (window.appToast) appToast('批量添加失败，请重试', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('deselectUnitAllBtn').addEventListener('click', async function () {
+    var btn = this;
+    var words = getCurrentUnitWords();
+    var toRemove = [];
+    for (var i = 0; i < words.length; i++) {
+      if (picked.has(words[i].id)) {
+        toRemove.push(words[i].id);
+        picked.delete(words[i].id);
+      }
+    }
+    if (!toRemove.length) return;
+    listEl.querySelectorAll('.pick-row').forEach(function (row) {
+      var id = parseInt(row.getAttribute('data-id'), 10);
+      if (!picked.has(id)) row.classList.remove('picked');
+    });
+    refreshCount();
+    updateUnitActionBar();
+    if (currentUnit === 'picked') render();
+    btn.disabled = true;
+    try {
+      var res = await VOCAB_API.post('/api/daily-picks/batch/', { word_ids: toRemove, action: 'remove' });
+      if (res && res.success) {
+        if (window.appToast) appToast('已取消选择当前单词', 'info');
+      } else {
+        throw new Error((res && res.error) || 'fail');
+      }
+    } catch (err) {
+      for (var j = 0; j < toRemove.length; j++) picked.add(toRemove[j]);
+      refreshCount();
+      render();
+      if (window.appToast) appToast('批量移出失败，请重试', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   // 单元切换
   document.getElementById('unitChips').addEventListener('click', function (e) {

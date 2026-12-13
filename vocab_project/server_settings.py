@@ -22,9 +22,12 @@ from .settings import *  # noqa: E402,F403
 
 
 SERVER_MODE = True
+APP_VERSION = '1.1.8'
+APP_RELEASE_DATE = '2026-12-08'
+APP_VERSION_NOTE = '修复随机复习刷新跳词、备份恢复和创建学习计划失败后原计划被停用的问题。'
 DEBUG = False
 ALLOWED_HOSTS = [required_env('WORD_HOST')]
-OWNER_USERNAME = os.environ.get('WORD_OWNER_USERNAME', 'qzx')
+OWNER_USERNAME = os.environ.get('WORD_OWNER_USERNAME') or os.environ.get('WORD_OWNER') or 'qzx'
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '').strip()
 WORD_EMAIL_FROM = os.environ.get('WORD_EMAIL_FROM', '').strip()
 
@@ -58,6 +61,12 @@ AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'accounts.validators.PasswordLengthValidator',
      'OPTIONS': {'min_length': 6, 'max_length': 12}},
 ]
+MIDDLEWARE = [
+    'accounts.auth.PortalSessionMiddleware' if middleware == 'django.contrib.sessions.middleware.SessionMiddleware'
+    else middleware
+    for middleware in MIDDLEWARE
+    if middleware != 'words.desktop_cloud.DesktopCloudMiddleware'
+]
 _auth_index = MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware')
 MIDDLEWARE = [*MIDDLEWARE[:_auth_index + 1],
               'accounts.auth.ServerAccessMiddleware',
@@ -81,4 +90,3 @@ SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
 CSRF_FAILURE_VIEW = 'vocab_project.server_auth.csrf_failure'
 DATA_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024
-PRIVACY_VERSION = '2026-11-22'

@@ -1,0 +1,7 @@
+<span class="{% if ranked %}leaderboard-avatar{% else %}account-avatar{% endif %}" aria-hidden="true">
+  {% if avatar_version %}
+  <img src="{% url 'account_avatar_image' avatar_account_id avatar_version %}" alt="" width="{% if ranked %}32{% else %}52{% endif %}" height="{% if ranked %}32{% else %}52{% endif %}" decoding="async"{% if ranked %} loading="lazy"{% endif %}>
+  {% else %}
+  <i class="ph ph-user-circle"></i>
+  {% endif %}
+</span>

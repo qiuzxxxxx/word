@@ -30,12 +30,20 @@ datas += collect_data_files('webview')         # webview 需要自己的 web 资
 datas += [(str(Path(PROJECT_ROOT) / 'data' / 'hongbaoshu.json'), 'data')]
 
 # ===== 隐藏导入（Django 动态加载的模块）=====
+desktop_excludes = [
+    'words.tests', 'accounts.tests', 'accounts.test_activity', 'accounts.test_avatars',
+    'accounts.test_batch_users', 'accounts.test_key_targets', 'accounts.test_learn_resume', 'accounts.test_desktop_sync',
+    'accounts.management.commands.prepare_local_web', 'vocab_project.local_web_settings',
+    'vocab_project.server_settings', 'vocab_project.test_settings', 'django.contrib.postgres',
+    'django.contrib.admin.tests', 'webview.platforms.android',
+]
+
+def desktop_module(name):
+    return not any(name == excluded or name.startswith(excluded + '.') for excluded in desktop_excludes)
+
 hiddenimports = []
-hiddenimports += collect_submodules('words')
-hiddenimports += collect_submodules('vocab_project')
-hiddenimports += collect_submodules('accounts')
-hiddenimports += collect_submodules('django.contrib')
-hiddenimports += collect_submodules('webview')           # webview 的动态子模块
+for package in ('words', 'vocab_project', 'accounts', 'django.contrib', 'webview'):
+    hiddenimports += collect_submodules(package, filter=desktop_module)
 hiddenimports += ['vocab_project.settings', 'vocab_project.urls', 'vocab_project.wsgi']
 # 自动更新核心模块（项目根下的 updater.py，launch.py 动态 import，必须显式声明）
 hiddenimports += ['updater']
@@ -65,7 +73,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=['pytest', 'tkinter', 'unittest', 'test', 'pydoc', 'IPython'],
+    excludes=desktop_excludes + ['pytest', 'tkinter', 'unittest', 'test', 'pydoc', 'IPython'],
     noarchive=False,
 )
 
@@ -82,5 +90,6 @@ exe = EXE(
     disable_windowed_traceback=False,
     onefile=True,             # 单 exe
     icon=str(Path(SPECPATH).parent / 'ioc' / '图标.ico'),
-    runtime_tmpdir=None,
+    # Windows 的系统临时目录可能不允许 EXE 自解包，在程序目录下单独解包。
+    runtime_tmpdir=r'.lexizx-runtime',
 )

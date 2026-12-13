@@ -270,6 +270,29 @@ def ai_review_prompt(words_json):
     )
 
 
+def daily_article_prompt(word_lines, topic=''):
+    """今日文章：用当天所学词写一篇考研英语一阅读难度的短文并附中文翻译。
+
+    word_lines 为「单词 | 词性 | 释义」行；要求每个词以原形出现以便页面高亮。
+    输出 JSON：{"title", "passage", "translation"}
+    """
+    topic_line = f'\n文章主题限定为：{topic}\n' if topic else '\n'
+    return (
+        '你是一位考研英语命题专家。请用下面列出的单词写一篇英语短文，用于检验学生今天的学习成果。\n'
+        '要求：\n'
+        '1. 难度对标考研英语一阅读理解 Text 3/4：约 400 词，4-5 个自然段，'
+        '有议论文或说明文的严谨结构，含 2-3 处长难句，用词地道、逻辑连贯\n'
+        '2. 列出的单词必须全部自然地嵌入文中（每个词至少出现一次），'
+        '并且一律使用给出的原形拼写，不要变形（不要改时态、单复数、词性）\n'
+        '3. 文章要有明确的主题与论点，读起来像一篇真正的文章，而不是单词堆砌\n'
+        '4. translation 为全文的中文翻译，力求准确通顺\n'
+        '5. 只输出 JSON 对象，不要用代码块包裹，不要输出任何多余文字，格式：\n'
+        '{"title": "英文标题", "passage": "英文正文，段落之间用空行分隔", "translation": "中文翻译，段落之间用空行分隔"}\n'
+        f'{topic_line}'
+        '今日所学单词：\n' + '\n'.join(word_lines)
+    )
+
+
 def weekly_report_prompt(summary):
     """生成周学习报告的 AI 评语。
 

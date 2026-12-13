@@ -1,80 +1,294 @@
 {% extends 'portal_shell.html' %}
-{% load portal_content %}
-{% block title %}站点管理{% endblock %}
+{% load portal_content static %}
+{% block title %}控制台与站点运维{% endblock %}
+{% block portal_head %}
+  <script defer src="{% static 'js/presence.js' %}?v=1"></script>
+{% endblock %}
+
 {% block portal_nav %}
   <div class="portal-actions">
     <a class="btn btn-secondary" href="{% url 'words:dashboard' %}"><i class="ph ph-house" aria-hidden="true"></i> 学习首页</a>
     <form method="post" action="{% url 'owner_logout' %}">
-      {% csrf_token %}<button class="btn btn-secondary" type="submit"><i class="ph ph-sign-out" aria-hidden="true"></i> 退出登录</button>
+      {% csrf_token %}
+      <button class="btn btn-secondary" type="submit"><i class="ph ph-sign-out" aria-hidden="true"></i> 退出登录</button>
     </form>
   </div>
 {% endblock %}
+
 {% block portal %}
-<header class="control-heading">
+<header class="control-heading" id="overview">
   <h1>站点管理</h1>
-  <nav class="control-jump" aria-label="管理栏目">
-    <a href="#users">用户</a><a href="#public-models">公共 AI</a><a href="#announcements">公告</a>
-    <a href="{% url 'control_feedback' %}">用户留言{% if pending_feedback %}（{{ pending_feedback }} 条待处理）{% endif %}</a>
-  </nav>
+  <div class="portal-actions">
+    <a class="btn btn-secondary" href="{% url 'control_api_status' %}">
+      <i class="ph ph-activity" aria-hidden="true"></i> API 状态
+    </a>
+    <a class="btn btn-secondary" href="{% url 'control_login_logs' %}">
+      <i class="ph ph-clock-counter-clockwise" aria-hidden="true"></i> 登录日志
+    </a>
+    <a class="btn btn-secondary" href="{% url 'control_feedback' %}">
+      <i class="ph ph-chat-text" aria-hidden="true"></i> 用户留言
+      {% if pending_feedback %}<span class="control-badge-dot">{{ pending_feedback }}</span>{% endif %}
+    </a>
+  </div>
 </header>
 
-<section class="portal-panel control-status" aria-labelledby="site-status-title">
-  <div class="control-status-main">
-    <span class="portal-section-icon"><i class="ph {% if site.maintenance %}ph-wrench{% else %}ph-pulse{% endif %}" aria-hidden="true"></i></span>
-    <div>
-      <div class="control-title-line">
-        <h2 id="site-status-title">网站状态</h2>
-        {% if site.maintenance %}<span class="portal-pill portal-pill--warn">维护中</span>
-        {% else %}<span class="portal-pill portal-pill--good">正常开放</span>{% endif %}
+{% include 'partials/control_overview.html' %}
+
+<!-- 运维控制快捷条 -->
+<section class="control-quick-status-bar" aria-label="运维快速控制">
+  <div class="control-quick-status-item">
+    <div class="control-quick-status-info">
+      <span class="control-quick-icon"><i class="ph {% if site.maintenance %}ph-wrench{% else %}ph-check-circle{% endif %}"></i></span>
+      <div>
+        <div class="control-title-line">
+          <strong>网站维护状态</strong>
+          {% if site.maintenance %}<span class="portal-pill portal-pill--warn">维护生效中</span>
+          {% else %}<span class="portal-pill portal-pill--good">正常开放</span>{% endif %}
+        </div>
+        <p class="portal-muted" style="margin: 0.15rem 0 0; font-size: 0.8125rem;">
+          {% if site.maintenance and site.message %}{{ site.message|truncatechars:40 }}{% else %}控制普通用户全站访问及登录拦截{% endif %}
+        </p>
       </div>
-      {% if site.maintenance and site.message %}<p class="portal-muted">{{ site.message }}</p>{% endif %}
+    </div>
+    <a class="btn btn-secondary btn-sm" href="{% url 'control_new' 'site' %}"><i class="ph ph-gear-six"></i> 维护设置</a>
+  </div>
+
+  <div class="control-quick-status-item" id="registration">
+    <div class="control-quick-status-info">
+      <span class="control-quick-icon"><i class="ph ph-user-plus" aria-hidden="true"></i></span>
+      <div>
+        <div class="control-title-line">
+          <strong>公开注册</strong>
+          {% if registration_open %}<span class="portal-pill portal-pill--good">已开放</span>
+          {% else %}<span class="portal-pill">已关闭</span>{% endif %}
+        </div>
+        <p class="portal-muted" style="margin: 0.15rem 0 0; font-size: 0.8125rem;">
+          {% if registration_open %}访客可以自行注册{% else %}由管理员在后台创建账号{% endif %}
+        </p>
+      </div>
+    </div>
+    <form method="post" action="{% url 'control_registration' %}">
+      {% csrf_token %}
+      {% if registration_open %}
+        <button class="btn btn-secondary btn-sm" type="submit" name="enabled" value="0">关闭注册</button>
+      {% else %}
+        <button class="btn btn-secondary btn-sm" type="submit" name="enabled" value="1">开放注册</button>
+      {% endif %}
+    </form>
+  </div>
+
+  <div class="control-quick-status-item" id="leaderboard">
+    <div class="control-quick-status-info">
+      <span class="control-quick-icon"><i class="ph ph-trophy"></i></span>
+      <div>
+        <div class="control-title-line">
+          <strong>学习排行榜</strong>
+          {% if site.leaderboard_enabled %}<span class="portal-pill portal-pill--good">已开放</span>
+          {% else %}<span class="portal-pill">已关闭</span>{% endif %}
+        </div>
+        <p class="portal-muted" style="margin: 0.15rem 0 0; font-size: 0.8125rem;">
+          当前共有 <strong>{{ leaderboard_participants }}</strong> 位学习者加入榜单
+        </p>
+      </div>
+    </div>
+    <div class="portal-actions">
+      {% if site.leaderboard_enabled %}<a class="btn btn-secondary btn-sm" href="{% url 'leaderboard' %}">查看榜单</a>{% endif %}
+      <a class="btn btn-secondary btn-sm" href="{% url 'control_new' 'leaderboard' %}"><i class="ph ph-gear-six"></i> 排行榜设置</a>
     </div>
   </div>
-  <a class="btn btn-secondary" href="{% url 'control_new' 'site' %}"><i class="ph ph-gear-six" aria-hidden="true"></i> 设置维护</a>
 </section>
 
+<!-- 待核对专属 Token 激励申请工作台 -->
+{% if pending_grant_applications_count > 0 %}
+<section class="control-pending-desk" aria-labelledby="pending-desk-title">
+  <div class="control-pending-desk-head">
+    <div class="control-pending-desk-title">
+      <i class="ph ph-hand-waving" style="font-size: 1.25rem;"></i>
+      <span id="pending-desk-title">专属 Token 激励计划待审核申请 ({{ pending_grant_applications_count }} 位)</span>
+    </div>
+    <span class="portal-muted text-sm">核对用户学习目标后，可直接分配专属 API 额度</span>
+  </div>
+  <div class="control-pending-desk-grid">
+    {% for app in pending_grant_applications %}
+    <div class="control-pending-desk-card">
+      <div>
+        <div class="control-pending-applicant">
+          <span class="control-pending-user">
+            <i class="ph ph-user-circle"></i> {{ app.account.user.username }}
+          </span>
+          <span class="portal-muted text-sm">{{ app.created_at|date:'m-d H:i' }} 提交</span>
+        </div>
+        <p class="control-pending-reason" title="{{ app.reason }}">
+          <i class="ph ph-quotes"></i> {{ app.reason|default:"申请人未填写具体理由"|truncatechars:65 }}
+        </p>
+      </div>
+      <div style="display: flex; justify-content: flex-end; margin-top: 0.25rem;">
+        <button class="btn btn-primary btn-sm" type="button" onclick="openUserTokenModal({{ app.account.pk }})">
+          <i class="ph ph-check-circle" aria-hidden="true"></i> 核对并配置 Token
+        </button>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<!-- 模块化标签导航切换条 -->
+<nav class="control-tab-nav" aria-label="管理中心功能分区">
+  <a class="control-tab-link active" href="#users" id="tab-link-users">
+    <i class="ph ph-users" aria-hidden="true"></i> 用户与权限管理
+    <span class="control-tab-badge">{{ accounts.paginator.count }}</span>
+    {% if pending_grant_applications_count > 0 %}
+    <span class="control-badge-dot" title="{{ pending_grant_applications_count }} 条待审核申请">{{ pending_grant_applications_count }}</span>
+    {% endif %}
+  </a>
+  <a class="control-tab-link" href="#incentive-models" id="tab-link-incentive">
+    <i class="ph ph-sparkle" aria-hidden="true"></i> 专属激励 API 池
+    <span class="control-tab-badge">{{ incentive_models|length }}</span>
+  </a>
+  <a class="control-tab-link" href="#public-models" id="tab-link-public">
+    <i class="ph ph-cpu" aria-hidden="true"></i> 公共 AI 模型网关
+    <span class="control-tab-badge">{{ shared_models|length }}</span>
+  </a>
+  <a class="control-tab-link" href="#announcements" id="tab-link-announcements">
+    <i class="ph ph-megaphone" aria-hidden="true"></i> 系统公告
+    <span class="control-tab-badge">{{ announcements|length }}</span>
+  </a>
+</nav>
+
+<!-- 模块 1：用户账号与权限管理 -->
 <section class="portal-panel control-panel" id="users" aria-labelledby="users-title">
   <header class="control-panel-header">
-    <div class="control-title-line"><h2 id="users-title">用户账号</h2><span class="portal-count">{{ accounts.paginator.count }} 位</span></div>
-    <a class="btn btn-primary" href="{% url 'control_new' 'users' %}"><i class="ph ph-user-plus" aria-hidden="true"></i> 创建用户</a>
+    <div class="control-title-line">
+      <h2 id="users-title"><i class="ph ph-users" style="color: var(--c-blue);"></i> 用户管理</h2>
+      <span class="portal-count">{{ accounts.paginator.count }} 位普通用户</span>
+    </div>
+    <div class="portal-actions">
+      <a class="btn btn-secondary" href="{% url 'control_batch_create' %}">批量注册</a>
+      <a class="btn btn-primary" href="{% url 'control_new' 'users' %}">
+        <i class="ph ph-user-plus" aria-hidden="true"></i> 创建用户
+      </a>
+    </div>
   </header>
+
+  <!-- 搜索与筛选工具栏 -->
   <form method="get" action="{% url 'site_control' %}#users" class="control-search">
     <input type="hidden" name="page_size" value="{{ page_size }}">
     <div class="control-search-field">
       <i class="ph ph-magnifying-glass" aria-hidden="true"></i>
-      <input class="form-input" type="search" name="q" value="{{ query }}" maxlength="150" placeholder="用户名或邮箱" aria-label="用户名或邮箱">
+      <input class="form-input" type="search" name="q" value="{{ query }}" maxlength="150" placeholder="按用户名或邮箱搜索..." aria-label="用户名或邮箱搜索">
     </div>
-    <button class="btn btn-secondary" type="submit">搜索</button>
-    {% if query %}<a class="btn btn-secondary" href="{% url 'site_control' %}?page_size={{ page_size }}#users">清除</a>{% endif %}
+    <select class="form-input control-status-filter" name="status" aria-label="账号过滤状态">
+      {% for value, label in status_options.items %}
+      <option value="{{ value }}"{% if account_status == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-secondary" type="submit"><i class="ph ph-funnel" aria-hidden="true"></i> 筛选</button>
+    {% if query or account_status %}
+    <a class="btn btn-secondary" href="{% url 'site_control' %}?page_size={{ page_size }}#users"><i class="ph ph-arrow-counter-clockwise"></i> 清除</a>
+    {% endif %}
   </form>
-  <ul class="control-list">
+
+  <!-- 快捷过滤 Chips -->
+  <div class="control-filter-chips">
+    <span class="portal-muted text-sm">快速分类：</span>
+    <a class="control-filter-chip {% if not account_status %}active{% endif %}" href="{% url 'site_control' %}?page_size={{ page_size }}#users">全部</a>
+    <a class="control-filter-chip {% if account_status == 'active' %}active{% endif %}" href="{% url 'site_control' %}?status=active&amp;page_size={{ page_size }}#users">正常账号</a>
+    {% if pending_grant_applications_count > 0 %}
+    <a class="control-filter-chip {% if account_status == 'pending_grant' %}active{% endif %}" href="{% url 'site_control' %}?status=pending_grant&amp;page_size={{ page_size }}#users" style="color: #b45309; font-weight: 700;">
+      <i class="ph ph-hand-waving"></i> 待审核申请 ({{ pending_grant_applications_count }})
+    </a>
+    {% endif %}
+    <a class="control-filter-chip {% if account_status == 'has_grant' %}active{% endif %}" href="{% url 'site_control' %}?status=has_grant&amp;page_size={{ page_size }}#users">已配专属Token</a>
+    <a class="control-filter-chip {% if account_status == 'joined' %}active{% endif %}" href="{% url 'site_control' %}?status=joined&amp;page_size={{ page_size }}#users">已入排行榜</a>
+    <a class="control-filter-chip {% if account_status == 'banned' %}active{% endif %}" href="{% url 'site_control' %}?status=banned&amp;page_size={{ page_size }}#users">已封禁</a>
+  </div>
+
+  <!-- 用户账号列表 (工程化卡片行) -->
+  {% if accounts %}
+  <form id="bulk-delete" class="portal-actions" method="post" action="{% url 'control_batch_delete' %}">
+    {% csrf_token %}
+    <label><input type="checkbox" onchange="document.querySelectorAll('input[form=bulk-delete]').forEach(box => box.checked = this.checked)"> 全选本页</label>
+    <button class="btn portal-danger btn-sm">删除所选账号</button>
+  </form>
+  {% endif %}
+  <div class="control-user-list" style="margin-top: 1rem;">
     {% for account in accounts %}
-    <li class="control-row">
-      <div class="control-row-body">
-        <div class="control-title-line">
-          <strong>{{ account.user.username }}</strong>
-          {% if account.user.is_active %}<span class="portal-pill portal-pill--good">正常</span>
-          {% else %}<span class="portal-pill portal-pill--warn">已封禁</span>{% endif %}
+    <div class="control-user-row">
+      <div class="control-user-identity">
+        {% if not account.user.is_staff and not account.user.is_superuser %}<input type="checkbox" name="account_ids" form="bulk-delete" value="{{ account.pk }}" aria-label="选择 {{ account.user.username }}">{% endif %}
+        <span class="control-user-avatar" title="用户 ID: {{ account.pk }}">{{ account.user.username|slice:":1"|upper }}</span>
+        <div class="control-user-meta">
+          <div class="control-user-title-row">
+            <a class="control-account-link" href="{% url 'control_user_details' account.pk %}" onclick="event.preventDefault(); openUserTokenModal({{ account.pk }});" title="点击查看详情并设置专属 Token">
+              {{ account.user.username }}
+            </a>
+            <div class="control-user-badges">
+              {% if account.user.is_active %}
+                <span class="portal-pill portal-pill--good">正常</span>
+              {% else %}
+                <span class="portal-pill portal-pill--warn" title="封禁原因：{{ account.ban_reason|default:'违反系统使用规范或账号异常' }}"><i class="ph ph-lock-key"></i> 已封禁{% if account.ban_reason %}（{{ account.ban_reason|truncatechars:12 }}）{% endif %}</span>
+              {% endif %}
+              {% if account.leaderboard_opt_in %}
+                <span class="portal-pill" title="已加入全站学习排行榜"><i class="ph ph-trophy"></i> 排行</span>
+              {% endif %}
+              {% if account.has_pending_grant_application %}
+                <span class="portal-pill portal-pill--warn" style="font-weight: 700;" title="该用户正在申请加入专属激励计划"><i class="ph ph-hand-waving"></i> 申请专属Token</span>
+              {% endif %}
+              {% if account.token_grants.all %}
+                <span class="portal-pill portal-pill--good" title="已配置专属激励 Token"><i class="ph ph-key"></i> 专属Token ({{ account.token_grants.all|length }})</span>
+              {% endif %}
+            </div>
+          </div>
+          <div class="portal-muted text-sm" style="display: flex; flex-wrap: wrap; gap: 0.85rem; margin-top: 0.15rem;">
+            <span><i class="ph ph-clock"></i> 最近登录: {% if account.user.last_login %}{{ account.user.last_login|date:'Y-m-d H:i' }}{% else %}暂无记录{% endif %}</span>
+            {% if account.email %}<span><i class="ph ph-envelope-simple"></i> {{ account.email }}</span>{% endif %}
+          </div>
         </div>
-        {% if account.email %}<p class="portal-muted">{{ account.email }}</p>{% endif %}
       </div>
+
+      <!-- 操作按钮矩阵 -->
       <div class="portal-actions">
-        <a class="btn btn-secondary" href="{% url 'control_edit' 'users' account.pk %}"><i class="ph ph-pencil-simple" aria-hidden="true"></i> 编辑 / 重置密码</a>
+        {% if account.has_pending_grant_application %}
+        <button class="btn btn-primary btn-sm" type="button" onclick="openUserTokenModal({{ account.pk }})" title="核对用户申请并分配专属激励 Token">
+          <i class="ph ph-check-circle" aria-hidden="true"></i> 审核申请
+        </button>
+        {% endif %}
+        <button class="btn btn-secondary btn-sm" type="button" onclick="openUserTokenModal({{ account.pk }})" title="查看用户信息并管理专属激励 Token">
+          <i class="ph ph-key" aria-hidden="true"></i> 专属 Token
+        </button>
+        {% if account.token_grants.all %}
+        <button class="btn btn-ghost btn-sm" type="button" onclick="quickRevokeUserToken({{ account.pk }}, '{{ account.user.username|escapejs }}')" style="color: var(--c-red);" title="一键取消并收回该用户的所有专属 Token">
+          <i class="ph ph-x-circle" aria-hidden="true"></i> 取消专属Token
+        </button>
+        {% endif %}
+        <a class="btn btn-secondary btn-sm" href="{% url 'control_edit' 'users' account.pk %}" title="编辑资料或重置密码">
+          <i class="ph ph-pencil-simple" aria-hidden="true"></i> 编辑
+        </a>
         <form class="portal-actions" method="post" action="{% url 'control_action' 'users' account.pk %}">
           {% csrf_token %}
-          {% if account.user.is_active %}<button class="btn btn-secondary" name="operation" value="ban" data-confirm="封禁后，该账号会立即退出登录。确定封禁？">封禁</button>
-          {% else %}<button class="btn btn-secondary" name="operation" value="unban">解封</button>{% endif %}
-          <button class="btn portal-danger" name="operation" value="delete" data-confirm="删除后该账号将无法登录，已有学习数据会留存。确定删除？">删除</button>
+          {% if account.user.is_active %}
+          <button class="btn btn-secondary btn-sm" type="button" onclick="banUserWithReason(this, '{{ account.user.username|escapejs }}')">封禁</button>
+          {% else %}
+          <button class="btn btn-secondary btn-sm" name="operation" value="unban">解封</button>
+          {% endif %}
+          <button class="btn portal-danger btn-sm" name="operation" value="delete" data-confirm="删除后该账号会退出登录，专属 Token 及申请会被清除。学习数据会保留，该邮箱可用于重新注册。确定删除？">删除</button>
         </form>
       </div>
-    </li>
-    {% empty %}<li class="control-empty"><i class="ph ph-users" aria-hidden="true"></i>{% if query %}没有符合条件的用户。{% else %}还没有普通用户。{% endif %}</li>{% endfor %}
-  </ul>
+    </div>
+    {% empty %}
+    <div class="control-empty" style="margin-top: 0.75rem;">
+      <i class="ph ph-users" aria-hidden="true" style="font-size: 1.5rem;"></i>
+      <span>{% if query or account_status %}未检索到符合条件的用户账号。{% else %}暂无普通用户。{% endif %}</span>
+    </div>
+    {% endfor %}
+  </div>
 
+  <!-- 分页条 -->
   {% if accounts.paginator.count > 0 %}
   <div class="control-pagination-bar">
     <div class="control-pagination-info">
-      <span class="portal-muted">显示第 {{ accounts.start_index }}-{{ accounts.end_index }} 位，共 {{ accounts.paginator.count }} 位</span>
+      <span class="portal-muted">显示第 {{ accounts.start_index }}-{{ accounts.end_index }} 位，共 {{ accounts.paginator.count }} 位用户</span>
       <div class="control-pagesize-select">
         <label for="pageSizeSelect" class="portal-muted">每页：</label>
         <select id="pageSizeSelect" class="form-input form-input--compact" onchange="changePageSize(this.value)">
@@ -85,10 +299,10 @@
       </div>
     </div>
     {% if accounts.has_other_pages %}
-    <nav class="portal-actions control-pagination" aria-label="账号分页">
+    <nav class="portal-actions control-pagination" aria-label="账号分页导航">
       {% if accounts.has_previous %}
-      <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;page_size={{ page_size }}&amp;page=1#users" title="第一页">首页</a>
-      <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;page_size={{ page_size }}&amp;page={{ accounts.previous_page_number }}#users">上一页</a>
+      <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;status={{ account_status }}&amp;page_size={{ page_size }}&amp;page=1#users" title="第一页">首页</a>
+      <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;status={{ account_status }}&amp;page_size={{ page_size }}&amp;page={{ accounts.previous_page_number }}#users">上一页</a>
       {% endif %}
 
       <div class="control-page-numbers">
@@ -98,14 +312,14 @@
           {% elif page_num == accounts.number %}
             <span class="btn btn-primary btn-sm control-page-current" aria-current="page">{{ page_num }}</span>
           {% else %}
-            <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;page_size={{ page_size }}&amp;page={{ page_num }}#users">{{ page_num }}</a>
+            <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;status={{ account_status }}&amp;page_size={{ page_size }}&amp;page={{ page_num }}#users">{{ page_num }}</a>
           {% endif %}
         {% endfor %}
       </div>
 
       {% if accounts.has_next %}
-      <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;page_size={{ page_size }}&amp;page={{ accounts.next_page_number }}#users">下一页</a>
-      <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;page_size={{ page_size }}&amp;page={{ accounts.paginator.num_pages }}#users" title="最后一页">末页</a>
+      <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;status={{ account_status }}&amp;page_size={{ page_size }}&amp;page={{ accounts.next_page_number }}#users">下一页</a>
+      <a class="btn btn-secondary btn-sm" href="?q={{ query|urlencode }}&amp;status={{ account_status }}&amp;page_size={{ page_size }}&amp;page={{ accounts.paginator.num_pages }}#users" title="最后一页">末页</a>
       {% endif %}
 
       <div class="control-page-jump">
@@ -118,6 +332,186 @@
   </div>
   {% endif %}
 </section>
+
+<!-- 模块 2：AI 资产与网关中心 (专属激励 API 池 + 公共 AI 模型网关) -->
+<div class="control-ai-grid" id="ai-assets">
+  <!-- 专属激励 API 池 -->
+  <section class="portal-panel control-panel" id="incentive-models" aria-labelledby="incentive-models-title">
+    <header class="control-panel-header">
+      <div class="control-title-line">
+        <h2 id="incentive-models-title"><i class="ph ph-sparkle" style="color: var(--c-purple);"></i> 专属激励 API 池</h2>
+        <span class="portal-count">{{ incentive_models|length }} 个池模型</span>
+      </div>
+      <a class="btn btn-primary btn-sm" href="{% url 'control_new' 'incentive_model' %}">
+        <i class="ph ph-plus" aria-hidden="true"></i> 添加激励 API
+      </a>
+    </header>
+    <p class="portal-muted text-sm" style="margin-top: -0.25rem; margin-bottom: 0.75rem;">
+      统一纳管考研打卡激励专属的高并发模型与专属密钥，支持增删改查。为特定学习者配置专属 Token 时可直接从中选取。
+    </p>
+
+    <div style="display: flex; flex-direction: column; gap: 0.75rem;">
+      {% for model in incentive_models %}
+      <div class="control-ai-card">
+        <div>
+          <div class="control-title-line">
+            <strong style="font-size: 1.05rem;">{{ model.name }}</strong>
+            {% if model.enabled %}
+              <span class="portal-pill portal-pill--good">可用</span>
+            {% else %}
+              <span class="portal-pill">停用</span>
+            {% endif %}
+            {% if model.vision %}
+              <span class="portal-pill" style="background: var(--c-purple-bg); color: var(--c-purple);"><i class="ph ph-image"></i> 图片</span>
+            {% endif %}
+            <span class="portal-pill"><i class="ph ph-user-check"></i> 已授权 {{ model.grant_count }} 位用户</span>
+          </div>
+          <div class="portal-muted text-sm" style="margin-top: 0.35rem; display: flex; flex-wrap: wrap; gap: 0.6rem;">
+            <span>模型 ID: <code>{{ model.model_id }}</code></span>
+            <span>默认限额: <strong>{{ model.default_daily_limit }}</strong> 次/天</span>
+          </div>
+          <div class="control-endpoint-box" style="margin-top: 0.45rem;">
+            <i class="ph ph-link"></i> {{ model.endpoint }}
+          </div>
+          <div class="portal-model-test-status text-sm" id="testIncentiveStatus{{ model.pk }}" style="display: none; margin-top: 6px;"></div>
+        </div>
+
+        <div class="portal-actions" style="justify-content: flex-end;">
+          <button class="btn btn-secondary btn-sm" type="button" data-test-incentive-model="{{ model.pk }}" data-test-url="{% url 'control_incentive_model_test' model.pk %}" title="测试接口连通性与 API 密钥有效性">
+            <i class="ph ph-plugs-connected" aria-hidden="true"></i> 测试连接
+          </button>
+          <a class="btn btn-secondary btn-sm" href="{% url 'control_edit' 'incentive_model' model.pk %}">编辑</a>
+          <form method="post" action="{% url 'control_action' 'incentive_model' model.pk %}">
+            {% csrf_token %}
+            <button class="btn portal-danger btn-sm" name="operation" value="delete" data-confirm="确定删除这个专属激励 API 模型？已分配给用户的专属 Token 将保留或可重新分配。">删除</button>
+          </form>
+        </div>
+      </div>
+      {% empty %}
+      <div class="control-empty">
+        <i class="ph ph-sparkle" aria-hidden="true" style="font-size: 1.5rem;"></i>
+        <span>暂未配置专属激励 API 模型。点击右上角「添加激励 API」录入。</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <!-- 公共 AI 模型网关 -->
+  <section class="portal-panel control-panel" id="public-models" aria-labelledby="public-models-title">
+    <header class="control-panel-header">
+      <div class="control-title-line">
+        <h2 id="public-models-title"><i class="ph ph-cpu" style="color: var(--c-blue);"></i> 公共 AI 模型网关</h2>
+        <span class="portal-count">{{ shared_models|length }} 个公共模型</span>
+      </div>
+      <a class="btn btn-secondary btn-sm" href="{% url 'control_new' 'model' %}">
+        <i class="ph ph-plus" aria-hidden="true"></i> 添加公共模型
+      </a>
+    </header>
+    <p class="portal-muted text-sm" style="margin-top: -0.25rem; margin-bottom: 0.75rem;">
+      面向全体注册学习者的公共免费 AI 额度池，具有全站每日总上限和单人单日频率保护。
+    </p>
+
+    <div style="display: flex; flex-direction: column; gap: 0.75rem;">
+      {% for model in shared_models %}
+      <div class="control-ai-card">
+        <div>
+          <div class="control-title-line">
+            <strong style="font-size: 1.05rem;">{{ model.name }}</strong>
+            {% if model.enabled %}
+              <span class="portal-pill portal-pill--good">开放中</span>
+            {% else %}
+              <span class="portal-pill">停用</span>
+            {% endif %}
+            {% if model.vision %}
+              <span class="portal-pill" style="background: var(--c-purple-bg); color: var(--c-purple);"><i class="ph ph-image"></i> 图片</span>
+            {% endif %}
+          </div>
+          <p class="portal-muted text-sm" style="margin: 0.35rem 0 0.25rem;">
+            模型 ID: <code>{{ model.model_id }}</code> · 单人每日上限: <strong>{{ model.per_user_daily }}</strong> 次
+          </p>
+
+          <!-- 额度消耗进度条 -->
+          <div class="control-quota-progress">
+            <div style="display: flex; justify-content: space-between; font-size: 0.75rem;" class="portal-muted">
+              <span>今日消耗: <strong>{{ model.today_count }}</strong> / {{ model.daily_total }} 次</span>
+              <span>近 7 天累计: {{ model.week_count }} 次</span>
+            </div>
+            <div class="control-quota-track">
+              <div class="control-quota-bar {% if model.today_count >= model.daily_total %}control-quota-bar--high{% endif %}"
+                   style="width: {% widthratio model.today_count model.daily_total 100 %}%;"></div>
+            </div>
+          </div>
+
+          <div class="portal-model-test-status text-sm" id="testSharedStatus{{ model.pk }}" style="display: none; margin-top: 6px;"></div>
+        </div>
+
+        <div class="portal-actions" style="justify-content: flex-end;">
+          <button class="btn btn-secondary btn-sm" type="button" data-test-shared-model="{{ model.pk }}" data-test-url="{% url 'control_model_test' model.pk %}" title="测试公共模型 API 连通性">
+            <i class="ph ph-plugs-connected" aria-hidden="true"></i> 测试连接
+          </button>
+          <a class="btn btn-secondary btn-sm" href="{% url 'control_edit' 'model' model.pk %}">编辑</a>
+          <form method="post" action="{% url 'control_action' 'model' model.pk %}">
+            {% csrf_token %}
+            <button class="btn portal-danger btn-sm" name="operation" value="delete" data-confirm="确定删除这个公共模型？">删除</button>
+          </form>
+        </div>
+      </div>
+      {% empty %}
+      <div class="control-empty">
+        <i class="ph ph-cpu" aria-hidden="true" style="font-size: 1.5rem;"></i>
+        <span>暂未配置公共 AI 模型。</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+
+<!-- 模块 3：全站系统公告与运营发布 -->
+<section class="portal-panel control-panel" id="announcements" aria-labelledby="announcements-title">
+  <header class="control-panel-header">
+    <div class="control-title-line">
+      <h2 id="announcements-title"><i class="ph ph-megaphone" style="color: var(--c-amber);"></i> 全站系统公告</h2>
+      <span class="portal-count">{{ announcements|length }} 条</span>
+    </div>
+    <a class="btn btn-secondary btn-sm" href="{% url 'control_new' 'announcement' %}">
+      <i class="ph ph-plus" aria-hidden="true"></i> 新建公告
+    </a>
+  </header>
+  <ul class="control-list">
+    {% for announcement in announcements %}
+    <li class="control-row control-row--stacked">
+      <div class="control-row-body">
+        <div class="control-title-line">
+          <strong>{{ announcement.title }}</strong>
+          {% if announcement.published %}
+            <span class="portal-pill portal-pill--good"><i class="ph ph-check"></i> 已发布</span>
+          {% else %}
+            <span class="portal-pill">草稿待发</span>
+          {% endif %}
+        </div>
+        <div class="markdown-body announcement-content" style="margin-top: 0.5rem;">
+          {{ announcement.body|announcement_html }}
+        </div>
+      </div>
+      <div class="portal-actions">
+        <a class="btn btn-secondary btn-sm" href="{% url 'control_edit' 'announcement' announcement.pk %}">编辑</a>
+        <form method="post" action="{% url 'control_action' 'announcement' announcement.pk %}">
+          {% csrf_token %}
+          <button class="btn portal-danger btn-sm" name="operation" value="delete" data-confirm="确定删除这条公告？">删除</button>
+        </form>
+      </div>
+    </li>
+    {% empty %}
+    <li class="control-empty">
+      <i class="ph ph-megaphone" aria-hidden="true" style="font-size: 1.5rem;"></i>
+      <span>暂未发布全站公告。</span>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<!-- 专属 Token 管理弹窗 -->
+{% include 'partials/control_user_token_modal.html' %}
 
 <script>
 function changePageSize(val) {
@@ -138,62 +532,69 @@ function jumpToPage(input) {
   url.hash = 'users';
   window.location.href = url.toString();
 }
+
+function banUserWithReason(btn, username) {
+  var reason = prompt('请输入对用户「' + username + '」的封禁原因：\n（被封禁用户尝试登录时将看到此原因，留空默认：违反系统使用规范或账号异常）', '违反系统使用规范或账号异常');
+  if (reason === null) return;
+  var form = btn.closest('form');
+  var reasonInput = form.querySelector('input[name="ban_reason"]');
+  if (!reasonInput) {
+    reasonInput = document.createElement('input');
+    reasonInput.type = 'hidden';
+    reasonInput.name = 'ban_reason';
+    form.appendChild(reasonInput);
+  }
+  reasonInput.value = reason.trim() || '违反系统使用规范或账号异常';
+  var opInput = form.querySelector('input[name="operation"]');
+  if (!opInput) {
+    opInput = document.createElement('input');
+    opInput.type = 'hidden';
+    opInput.name = 'operation';
+    form.appendChild(opInput);
+  }
+  opInput.value = 'ban';
+  form.submit();
+}
+
+function quickRevokeUserToken(userId, username) {
+  if (!confirm('确定要取消并收回用户「' + username + '」的所有专属激励 Token 吗？\n取消后该用户将立即无法再调用专属激励模型。')) return;
+  fetch('/control/users/' + userId + '/token/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRFToken': getCsrfToken()
+    },
+    body: JSON.stringify({ operation: 'revoke_all' })
+  })
+  .then(function(res) { return res.json(); })
+  .then(function(res) {
+    if (res.success) {
+      alert(res.message || '已成功取消用户的专属 Token。');
+      window.location.reload();
+    } else {
+      alert(res.error || '操作失败');
+    }
+  })
+  .catch(function(err) {
+    alert('网络请求异常: ' + (err.message || '未知错误'));
+  });
+}
+
+// 标签栏高亮联动与滚动监听
+(function() {
+  var tabLinks = document.querySelectorAll('.control-tab-link');
+  function updateActiveTab() {
+    var hash = window.location.hash || '#users';
+    tabLinks.forEach(function(link) {
+      if (link.getAttribute('href') === hash) {
+        link.classList.add('active');
+      } else {
+        link.classList.remove('active');
+      }
+    });
+  }
+  window.addEventListener('hashchange', updateActiveTab);
+  updateActiveTab();
+})();
 </script>
-
-<div class="control-columns">
-  <section class="portal-panel control-panel" id="public-models" aria-labelledby="models-title">
-    <header class="control-panel-header">
-      <h2 id="models-title">公共 AI 模型</h2>
-      <a class="btn btn-secondary" href="{% url 'control_new' 'model' %}"><i class="ph ph-plus" aria-hidden="true"></i> 添加模型</a>
-    </header>
-    <ul class="control-list">
-      {% for model in shared_models %}
-      <li class="control-row">
-        <div class="control-row-body">
-          <div class="control-title-line"><strong>{{ model.name }}</strong>
-          {% if model.enabled %}<span class="portal-pill portal-pill--good">开放</span>
-          {% else %}<span class="portal-pill">停用</span>{% endif %}</div>
-          <p class="portal-muted">{{ model.model_id }}</p>
-          <p class="portal-muted">每日每人 {{ model.per_user_daily }} 次 · 全站 {{ model.daily_total }} 次</p>
-          <div class="portal-model-test-status text-sm" id="testSharedStatus{{ model.pk }}" style="display: none; margin-top: 6px;"></div>
-        </div>
-        <div class="portal-actions">
-          <button class="btn btn-secondary" type="button" data-test-shared-model="{{ model.pk }}" data-test-url="{% url 'control_model_test' model.pk %}" title="测试公共模型 API 连通性">
-            <i class="ph ph-plugs-connected" aria-hidden="true"></i> 测试
-          </button>
-          <a class="btn btn-secondary" href="{% url 'control_edit' 'model' model.pk %}">编辑</a>
-          <form method="post" action="{% url 'control_action' 'model' model.pk %}">
-            {% csrf_token %}<button class="btn portal-danger" name="operation" value="delete" data-confirm="确定删除这个公共模型？">删除</button>
-          </form>
-        </div>
-      </li>
-      {% empty %}<li class="control-empty"><i class="ph ph-cpu" aria-hidden="true"></i>暂未配置公共模型。</li>{% endfor %}
-    </ul>
-  </section>
-
-  <section class="portal-panel control-panel" id="announcements" aria-labelledby="announcements-title">
-    <header class="control-panel-header">
-      <h2 id="announcements-title">公告</h2>
-      <a class="btn btn-secondary" href="{% url 'control_new' 'announcement' %}"><i class="ph ph-plus" aria-hidden="true"></i> 新建公告</a>
-    </header>
-    <ul class="control-list">
-      {% for announcement in announcements %}
-      <li class="control-row control-row--stacked">
-        <div class="control-row-body">
-          <div class="control-title-line"><strong>{{ announcement.title }}</strong>
-          {% if announcement.published %}<span class="portal-pill portal-pill--good">已发布</span>
-          {% else %}<span class="portal-pill">草稿</span>{% endif %}</div>
-          <div class="markdown-body announcement-content">{{ announcement.body|announcement_html }}</div>
-        </div>
-        <div class="portal-actions">
-          <a class="btn btn-secondary" href="{% url 'control_edit' 'announcement' announcement.pk %}">编辑</a>
-          <form method="post" action="{% url 'control_action' 'announcement' announcement.pk %}">
-            {% csrf_token %}<button class="btn portal-danger" name="operation" value="delete" data-confirm="确定删除这条公告？">删除</button>
-          </form>
-        </div>
-      </li>
-      {% empty %}<li class="control-empty"><i class="ph ph-megaphone" aria-hidden="true"></i>还没有公告。</li>{% endfor %}
-    </ul>
-  </section>
-</div>
 {% endblock %}

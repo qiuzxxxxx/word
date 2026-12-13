@@ -1,0 +1,48 @@
+{% extends 'base.html' %}
+
+{% block title %}词义专项 - 驻留集{% endblock %}
+{% block page_title %}词义专项{% endblock %}
+
+{% block content %}
+<section class="card" aria-labelledby="sense-heading" style="max-width: 40rem; margin-inline: auto;">
+  {% if question %}
+  <p class="text-secondary" aria-label="当前题目">{{ number }} / {{ round_size }}</p>
+  <h2 id="sense-heading">{{ question.meaning }}{% if question.pos %} <small class="text-secondary">{{ question.pos }}</small>{% endif %}</h2>
+  {% if sentence %}<p lang="en">{{ sentence }}</p>{% endif %}
+  <form method="post" action="{{ round_url }}">
+    {% csrf_token %}
+    <input type="hidden" name="position" value="{{ position }}">
+    {% if choices %}
+    <p>选出对应的英文单词。</p>
+    <div class="card-grid">
+      {% for choice in choices %}<button class="btn btn-secondary" type="submit" name="answer" value="{{ choice }}" lang="en">{{ choice }}</button>{% endfor %}
+    </div>
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% else %}
+    <div class="form-group">
+      <label class="form-label" for="sense-answer">写出对应的英文单词原形</label>
+      {% if not sentence %}<p class="text-secondary">首字母为 <span lang="en">{{ initial }}</span></p>{% endif %}
+      <input class="form-input" id="sense-answer" name="answer" maxlength="200" required autofocus autocomplete="off" autocapitalize="none" spellcheck="false" lang="en"{% if error %} aria-invalid="true" aria-describedby="sense-error"{% endif %}>
+      {% if error %}<p id="sense-error" role="alert">{{ error }}</p>{% endif %}
+    </div>
+    <button class="btn btn-primary" type="submit">检查</button>
+    {% endif %}
+  </form>
+  {% elif wrong %}
+  <h2 id="sense-heading">正确答案是 <span lang="en">{{ wrong.word }}</span></h2>
+  <p class="text-secondary">这个义项已标为「需巩固」。</p>
+  <a class="btn btn-primary" href="{{ next_url }}">继续</a>
+  {% elif completed %}
+  <h2 id="sense-heading">本轮完成</h2>
+  <p>答对 {{ passed }} / {{ total }} 个义项。</p>
+  <a class="btn btn-primary" href="{{ restart_url }}">再练一轮</a>
+  {% elif expired %}
+  <h2 id="sense-heading">这轮练习已过期</h2>
+  <a class="btn btn-primary" href="{% url 'words:sense_review' %}">开始新的一轮</a>
+  {% else %}
+  <h2 id="sense-heading">{{ target|yesno:'这个词暂无可练习的义项,暂无可复习的义项' }}</h2>
+  {% if not target %}<p>背过的词会进入词义专项。也可以从单词详情直接练一个词。</p>{% endif %}
+  {% endif %}
+  <a class="btn btn-secondary" href="{% url 'words:review_start' %}">返回复习</a>
+</section>
+{% endblock %}

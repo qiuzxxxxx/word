@@ -1,0 +1,59 @@
+{% extends 'portal_shell.html' %}
+{% block title %}用户详情{% endblock %}
+{% block portal_nav %}
+<a class="btn btn-secondary" href="{% url 'site_control' %}#users"><i class="ph ph-arrow-left" aria-hidden="true"></i> 返回用户列表</a>
+{% endblock %}
+{% block portal %}
+<header class="control-heading">
+  <div class="control-title-line">
+    <h1>{{ account.user.username }}</h1>
+    {% if account.user.is_active %}<span class="portal-pill portal-pill--good">正常</span>
+    {% else %}<span class="portal-pill portal-pill--warn" title="封禁原因：{{ account.ban_reason|default:'违反系统使用规范或账号异常' }}"><i class="ph ph-lock-key"></i> 已封禁（原因：{{ account.ban_reason|default:'违反系统使用规范或账号异常' }}）</span>{% endif %}
+  </div>
+  <div class="portal-actions">
+    <button class="btn btn-primary" type="button" onclick="openUserTokenModal({{ account.pk }})"><i class="ph ph-key"></i> 专属激励 Token</button>
+    <a class="btn btn-secondary" href="{% url 'control_edit' 'users' account.pk %}">编辑用户</a>
+  </div>
+</header>
+
+<section class="portal-panel" aria-labelledby="account-info">
+  <h2 id="account-info">账号信息</h2>
+  <dl class="control-metrics control-account-data">
+    <div><dt>绑定邮箱</dt><dd>{{ account.email|default:'未绑定' }}</dd></div>
+    <div><dt>注册时间</dt><dd>{{ account.user.date_joined|date:'Y-m-d H:i' }}</dd></div>
+    <div><dt>最近登录</dt><dd>{{ account.user.last_login|date:'Y-m-d H:i'|default:'暂无记录' }}</dd></div>
+    <div><dt>排行榜</dt><dd>{% if account.leaderboard_opt_in %}已加入{% else %}未加入{% endif %}</dd></div>
+  </dl>
+</section>
+
+<section class="portal-panel" aria-labelledby="account-study">
+  <h2 id="account-study">最近 7 天学习统计</h2>
+  {% if stats %}
+  <dl class="control-metrics">
+    <div><dt>练词数</dt><dd>{{ stats.practiced }}</dd></div>
+    <div><dt>新学词数</dt><dd>{{ stats.new_words }}</dd></div>
+    <div><dt>学习时长</dt><dd>{{ stats.duration }}</dd></div>
+  </dl>
+  {% else %}
+  <p class="portal-muted">暂时无法加载该用户的学习统计。</p>
+  {% endif %}
+</section>
+
+<div class="control-columns">
+  <section class="portal-panel" aria-labelledby="account-login-events">
+    <header class="control-panel-header">
+      <h2 id="account-login-events">最近登录</h2>
+      <a class="btn btn-secondary" href="{% url 'control_login_logs' %}?account={{ account.pk }}">全部登录记录</a>
+    </header>
+    {% include 'partials/control_activity_rows.html' with events=login_events is_api=False %}
+  </section>
+  <section class="portal-panel" aria-labelledby="account-api-events">
+    <header class="control-panel-header">
+      <h2 id="account-api-events">最近 API 调用</h2>
+      <a class="btn btn-secondary" href="{% url 'control_api_status' %}?account={{ account.pk }}">全部调用记录</a>
+    </header>
+    {% include 'partials/control_activity_rows.html' with events=api_events is_api=True %}
+  </section>
+</div>
+{% include 'partials/control_user_token_modal.html' %}
+{% endblock %}

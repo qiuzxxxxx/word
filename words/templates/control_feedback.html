@@ -5,7 +5,10 @@
 {% endblock %}
 {% block portal %}
 <header class="control-heading">
-  <h1>用户留言</h1>
+  <div>
+    <h1>用户留言与公开答疑</h1>
+    <p class="portal-muted" style="margin: 0.25rem 0 0 0; font-size: 0.9rem;">回复用户的反馈与提问，可将其公开至全站留言板供其他学习者查阅参考。</p>
+  </div>
   <nav class="portal-actions" aria-label="留言状态">
     <a class="btn {% if show_resolved %}btn-secondary{% else %}btn-primary{% endif %}" href="{% url 'control_feedback' %}"{% if not show_resolved %} aria-current="page"{% endif %}>待处理</a>
     <a class="btn {% if show_resolved %}btn-primary{% else %}btn-secondary{% endif %}" href="{% url 'control_feedback' %}?status=resolved"{% if show_resolved %} aria-current="page"{% endif %}>已处理</a>
@@ -14,23 +17,80 @@
 <section class="portal-panel" aria-label="留言列表">
   <ul class="control-list control-feedback-list">
     {% for entry in feedback %}
-    <li class="control-row control-row--stacked">
+    <li class="control-row control-row--stacked" style="padding-bottom: 1.25rem;">
       <div class="control-row-body">
-        <div class="control-title-line">
-          <strong>{{ entry.account.user.username }}</strong>
+        <div class="control-title-line" style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+          <strong style="font-size: 1.05rem;">{{ entry.account.user.username }}</strong>
           <span class="portal-pill">{{ entry.get_category_display }}</span>
-          <time class="portal-muted" datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:'Y-m-d H:i' }}</time>
+          {% if entry.is_public %}
+          <span class="portal-pill portal-pill--good" title="此留言已公开至全站留言板"><i class="ph ph-globe"></i> 公开留言</span>
+          {% else %}
+          <span class="portal-pill" title="仅本人与管理员可见"><i class="ph ph-lock"></i> 私密留言</span>
+          {% endif %}
+          <time class="portal-muted" datetime="{{ entry.created_at|date:'c' }}" style="margin-left: auto;">{{ entry.created_at|date:'Y-m-d H:i' }}</time>
         </div>
-        <p class="portal-muted control-feedback-contact">联系方式 <span>{{ entry.contact }}</span></p>
-        <p class="control-feedback-body">{{ entry.body|linebreaksbr }}</p>
-      </div>
-      <form method="post" action="{% url 'control_feedback_status' entry.pk %}">
-        {% csrf_token %}
-        {% if show_resolved %}
-        <button class="btn btn-secondary" name="operation" value="reopen">移回待处理</button>
-        {% else %}
-        <button class="btn btn-secondary" name="operation" value="resolve">标为已处理</button>
+        <p class="portal-muted control-feedback-contact" style="margin: 0.35rem 0 0.5rem 0; font-size: 0.85rem;">
+          联系方式 <span style="font-family: monospace; color: var(--c-text);">{{ entry.contact|default:'未填写' }}</span>
+        </p>
+        <div class="control-feedback-body" style="background: var(--c-bg); padding: 0.75rem 1rem; border-radius: 6px; border: 1px solid var(--c-border); margin-bottom: 0.75rem; line-height: 1.6;">
+          {{ entry.body|linebreaksbr }}
+        </div>
+
+        {% if entry.admin_reply %}
+        <div style="background: var(--c-surface); border-left: 3px solid var(--c-primary); border-radius: 4px; padding: 0.7rem 1rem; margin-bottom: 0.75rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;">
+            <strong style="color: var(--c-primary); font-size: 0.88rem; display: flex; align-items: center; gap: 0.3rem;">
+              <i class="ph ph-chat-circle-dots"></i> 管理员官方回复
+            </strong>
+            <div style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.8rem;">
+              {% if entry.is_read %}
+              <span class="portal-pill portal-pill--good" style="font-size: 0.72rem; padding: 1px 6px;">用户已读</span>
+              {% else %}
+              <span class="portal-pill portal-pill--warn" style="font-size: 0.72rem; padding: 1px 6px;">用户未读</span>
+              {% endif %}
+              <time class="portal-muted">{{ entry.replied_at|date:'Y-m-d H:i' }}</time>
+            </div>
+          </div>
+          <div style="font-size: 0.9rem; line-height: 1.5; color: var(--c-text);">{{ entry.admin_reply|linebreaksbr }}</div>
+        </div>
         {% endif %}
+      </div>
+
+      <form method="post" action="{% url 'control_feedback_status' entry.pk %}" style="display: flex; flex-direction: column; gap: 0.6rem; width: 100%; max-width: 650px;">
+        {% csrf_token %}
+        <input type="hidden" name="from_status" value="{% if show_resolved %}resolved{% else %}pending{% endif %}">
+        <input type="hidden" name="has_public_field" value="1">
+
+        <div style="display: flex; flex-direction: column; gap: 0.35rem;">
+          <label style="font-size: 0.85rem; font-weight: 600; color: var(--c-text);" for="admin_reply_{{ entry.pk }}">
+            {% if entry.admin_reply %}修改回复内容{% else %}回复该留言（将通知至用户仪表盘消息中心）：{% endif %}
+          </label>
+          <textarea id="admin_reply_{{ entry.pk }}" name="admin_reply" class="form-input" rows="2" placeholder="填写回复解答，用户可在仪表盘顶部消息中心实时查看..." style="width: 100%; font-size: 0.875rem;">{{ entry.admin_reply|default:'' }}</textarea>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem;">
+          {% if entry.category != 'email-access' %}
+          <label style="display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; cursor: pointer; user-select: none;">
+            <input type="checkbox" name="is_public" value="1" {% if entry.is_public %}checked{% endif %}>
+            <span>公开到全站留言板 <span class="portal-muted" style="font-size: 0.8rem;">（其他学习者可浏览该答疑）</span></span>
+          </label>
+          {% endif %}
+
+          <div style="display: flex; gap: 0.4rem; align-items: center;">
+            <button class="btn btn-primary btn-sm" name="operation" value="reply" title="保存回复、公开状态并标为已处理">
+              <i class="ph ph-paper-plane-tilt"></i> {% if entry.admin_reply %}更新回复{% else %}回复并处理{% endif %}
+            </button>
+            {% if show_resolved %}
+            <button class="btn btn-secondary btn-sm" name="operation" value="reopen" title="重新放回待处理列表">
+              移回待处理
+            </button>
+            {% else %}
+            <button class="btn btn-secondary btn-sm" name="operation" value="resolve" title="标为已处理">
+              仅标记处理
+            </button>
+            {% endif %}
+          </div>
+        </div>
       </form>
     </li>
     {% empty %}

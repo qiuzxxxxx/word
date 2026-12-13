@@ -47,6 +47,9 @@ var AI_PROVIDERS = [
   { id: 'openai', name: 'OpenAI', base: 'https://api.openai.com/v1', models: [
     { id: 'gpt-4o', vision: true }, { id: 'gpt-4o-mini', vision: true },
   ]},
+  { id: 'anthropic', name: 'Anthropic（Claude）', base: 'https://api.anthropic.com/v1', models: [
+    { id: 'claude-sonnet-4-6', vision: true }, { id: 'claude-haiku-4-5', vision: true },
+  ]},
   { id: 'gemini', name: 'Google Gemini', base: 'https://generativelanguage.googleapis.com/v1beta/openai/', models: [
     { id: 'gemini-2.5-pro', vision: true }, { id: 'gemini-2.5-flash', vision: true },
     { id: 'gemini-2.0-flash', vision: true },
@@ -75,6 +78,15 @@ var AI_PROVIDERS = [
   { id: 'custom', name: '自定义（OpenAI 兼容）', base: 'https://api.openai.com/v1', models: [] },
 ];
 
+var AI_ADD_PROVIDER_IDS = document.getElementById('vocab-runtime')?.dataset.desktop === '1'
+  ? ['custom'] : ['deepseek', 'openai', 'anthropic', 'custom'];
+var amEditedModel = null;
+var amDiscoveryRevision = 0;
+
+function amUsesPresetAddress(provider) {
+  return provider !== 'custom' && AI_ADD_PROVIDER_IDS.includes(provider);
+}
+
 function aiProviderInfo(pid) {
   return AI_PROVIDERS.find(function (p) { return p.id === pid; }) || AI_PROVIDERS[AI_PROVIDERS.length - 1];
 }
@@ -90,18 +102,38 @@ function openAddModel(m) {
 }
 
 function closeAddModel() {
+  resetAMModelList();
   document.getElementById('addModelModal').classList.add('hidden');
 }
 
 function fillAddModel(m) {
   var psel = document.getElementById('amProvider');
+  var selectedProvider = m && m.provider ? m.provider : AI_ADD_PROVIDER_IDS[0];
+  if (m && amUsesPresetAddress(selectedProvider)) {
+    var presetBase = aiProviderInfo(selectedProvider).base;
+    var savedUrl = (m.endpoint || m.base_url || '').trim().replace(/\/+$/, '');
+    if (savedUrl && savedUrl !== presetBase && savedUrl !== presetBase + '/chat/completions') {
+      // 旧配置中的自定义地址需要在输入密钥前可见。
+      selectedProvider = 'custom';
+    }
+  }
+  amEditedModel = m ? {
+    provider: selectedProvider,
+    modelId: m.model_id,
+    vision: m.vision,
+  } : null;
+  var providerIds = AI_ADD_PROVIDER_IDS.slice();
+  // 编辑旧配置时保留原服务商，以便沿用原模型 ID 和地址。
+  if (!providerIds.includes(selectedProvider)) providerIds.push(selectedProvider);
   psel.innerHTML = '';
-  AI_PROVIDERS.forEach(function (p) {
+  providerIds.forEach(function (id) {
+    var provider = aiProviderInfo(id);
     var opt = document.createElement('option');
-    opt.value = p.id; opt.textContent = p.name;
+    opt.value = id;
+    opt.textContent = provider.id === id ? provider.name : id;
     psel.appendChild(opt);
   });
-  psel.value = m ? m.provider : AI_PROVIDERS[0].id;
+  psel.value = selectedProvider;
   renderAMPresets(psel.value);
 
   var preset = document.getElementById('amModelPreset');
@@ -113,16 +145,15 @@ function fillAddModel(m) {
   } else if (m) {
     preset.value = m.model_id;
     document.getElementById('amCustomModelWrap').classList.add('hidden');
-  } else {
-    document.getElementById('amCustomModelWrap').classList.add('hidden');
   }
 
   var keyInput = document.getElementById('amApiKey');
   keyInput.value = m ? (m.api_key || '') : '';
   keyInput.placeholder = (m && m.has_key && !m.api_key)
     ? '已保存密钥，留空表示不修改'
-    : 'sk-...（无鉴权服务可不填）';
-  document.getElementById('amBaseUrl').value = m ? (m.endpoint || m.base_url || '') : '';
+    : '需要鉴权时填写';
+  document.getElementById('amBaseUrl').value = m ? (m.endpoint || m.base_url || '')
+    : (AI_ADD_PROVIDER_IDS.length === 1 ? 'http://127.0.0.1:11434/v1' : '');
   document.getElementById('amFullUrl').checked = !!(m && m.endpoint);
   onAMFullUrlChange();
   document.getElementById('amDisplayName').value = m ? (m.display_name || '') : '';
@@ -135,11 +166,15 @@ function fillAddModel(m) {
 
 function changeAMProvider() {
   renderAMPresets(document.getElementById('amProvider').value);
+  document.getElementById('amApiKey').value = '';
+  onAMFullUrlChange();
 }
 
 function renderAMPresets(pid) {
   var p = aiProviderInfo(pid);
   var sel = document.getElementById('amModelPreset');
+  sel.classList.toggle('hidden', pid === 'custom');
+  document.getElementById('amModelPresetLabel').classList.toggle('hidden', pid === 'custom');
   sel.innerHTML = '';
   p.models.forEach(function (m) {
     var opt = document.createElement('option');
@@ -167,16 +202,76 @@ function toggleAMAdvanced() {
 }
 
 function onAMFullUrlChange() {
+  var provider = document.getElementById('amProvider').value;
+  var presetAddress = amUsesPresetAddress(provider);
+  document.getElementById('amUrlGroup').classList.toggle('hidden', presetAddress);
+  document.getElementById('amModelDiscovery').classList.toggle('hidden', provider !== 'custom');
+  resetAMModelList();
+  if (presetAddress) return;
   var full = document.getElementById('amFullUrl').checked;
-  var input = document.getElementById('amBaseUrl');
   var hint = document.getElementById('amUrlHint');
-  if (full) {
-    input.placeholder = 'http://localhost:4096/v1/chat/completions';
-    hint.textContent = '将直接使用该完整地址发起请求（不再自动拼接 /chat/completions）';
-  } else {
-    input.placeholder = 'https://api.openai.com/v1';
-    hint.textContent = '关闭：填基础地址，自动拼接 /chat/completions；打开：直接填完整请求地址，如 http://localhost:4096/v1/chat/completions';
+  hint.textContent = full ? '填写以 /chat/completions 结尾的接口地址。'
+    : '填写服务商提供的 OpenAI 兼容基础地址。';
+}
+
+function resetAMModelList() {
+  amDiscoveryRevision++;
+  var list = document.getElementById('amDiscoveredModels');
+  list.replaceChildren();
+  list.classList.add('hidden');
+  document.getElementById('amDiscoveredModelsLabel').classList.add('hidden');
+  document.getElementById('amDiscoveryStatus').textContent = '';
+  document.getElementById('amDiscoverBtn').disabled = false;
+}
+
+async function discoverAMModels() {
+  if (document.getElementById('amProvider').value !== 'custom') return;
+  var address = document.getElementById('amBaseUrl').value.trim();
+  var apiKey = document.getElementById('amApiKey').value.trim();
+  resetAMModelList();
+  var status = document.getElementById('amDiscoveryStatus');
+  if (!address) {
+    status.textContent = '请先填写服务地址。';
+    return;
   }
+  var revision = amDiscoveryRevision;
+  var button = document.getElementById('amDiscoverBtn');
+  button.disabled = true;
+  status.textContent = '正在获取模型列表…';
+  try {
+    var result = await VOCAB_API.post('/api/ai/discover-models/', { address: address, api_key: apiKey });
+    if (revision !== amDiscoveryRevision) return;
+    if (!result || !result.success || !Array.isArray(result.models)) {
+      status.textContent = (result && result.error) || '获取失败，可以手动填写模型 ID。';
+      return;
+    }
+    if (!result.models.length) {
+      status.textContent = '服务商未返回可用模型，可以手动填写模型 ID。';
+      return;
+    }
+    var list = document.getElementById('amDiscoveredModels');
+    list.add(new Option('选择模型', ''));
+    result.models.forEach(function (id) { list.add(new Option(id, id)); });
+    syncAMDiscoveredModel(document.getElementById('amModelId').value);
+    list.classList.remove('hidden');
+    document.getElementById('amDiscoveredModelsLabel').classList.remove('hidden');
+    status.textContent = '找到 ' + result.models.length + ' 个模型。';
+  } catch (e) {
+    if (revision === amDiscoveryRevision) status.textContent = '获取失败，可以手动填写模型 ID。';
+  } finally {
+    if (revision === amDiscoveryRevision) button.disabled = false;
+  }
+}
+
+function pickAMDiscoveredModel(id) {
+  if (!id) return;
+  document.getElementById('amModelId').value = id;
+}
+
+function syncAMDiscoveredModel(id) {
+  var list = document.getElementById('amDiscoveredModels');
+  list.value = id.trim();
+  if (list.selectedIndex < 0) list.value = '';
 }
 
 function toggleAMKeyVisible() {
@@ -193,13 +288,12 @@ function toggleAMKeyVisible() {
 
 // 读取弹窗表单并组装为测试/保存所需参数；校验失败返回 null
 function readAMForm() {
-  var editId = document.getElementById('amEditId').value;
+  var editField = document.getElementById('amEditId');
+  var editId = editField.value;
   var provider = document.getElementById('amProvider').value;
   var preset = document.getElementById('amModelPreset').value;
   var modelId = preset === '__custom__' ? document.getElementById('amModelId').value.trim() : preset;
   var apiKey = document.getElementById('amApiKey').value.trim();
-  var customUrl = document.getElementById('amBaseUrl').value.trim();
-  var fullUrl = document.getElementById('amFullUrl').checked;
   var displayName = document.getElementById('amDisplayName').value.trim();
   var context = document.getElementById('amContext').value;
 
@@ -211,17 +305,32 @@ function readAMForm() {
     var pCheck = aiProviderInfo(provider);
     var presetObj = pCheck.models.find(function (x) { return x.id === preset; });
     vision = presetObj ? presetObj.vision : true;
+  } else if (amEditedModel && provider === amEditedModel.provider && modelId === amEditedModel.modelId
+             && typeof amEditedModel.vision === 'boolean') {
+    vision = amEditedModel.vision;
   }
 
   var p = aiProviderInfo(provider);
   var endpoint = '';                 // 完整请求地址（打开"完整 URL"开关时）
   var baseUrl = p.base;              // 基础地址（关闭开关时）
-  if (fullUrl) {
-    endpoint = customUrl;
-    if (!endpoint) { showToast('请填写完整的请求地址，如 http://localhost:4096/v1/chat/completions', 'error'); return null; }
-    baseUrl = '';
-  } else if (customUrl) {
-    baseUrl = customUrl;
+  if (amUsesPresetAddress(provider)) {
+    if (amEditedModel && amEditedModel.provider !== provider && editField.dataset.hasKey === '1' && !apiKey) {
+      showToast('更换服务商时，请填写新服务商的 API 密钥', 'error');
+      return null;
+    }
+  } else {
+    var customUrl = document.getElementById('amBaseUrl').value.trim();
+    if (provider === 'custom' && !customUrl) {
+      showToast('请填写服务地址', 'error');
+      return null;
+    }
+    if (document.getElementById('amFullUrl').checked) {
+      if (!customUrl) { showToast('请填写完整的请求地址', 'error'); return null; }
+      endpoint = customUrl;
+      baseUrl = '';
+    } else if (customUrl) {
+      baseUrl = customUrl;
+    }
   }
 
   return {
@@ -245,7 +354,7 @@ async function runAMConnectionTest(f) {
     });
     if (res && res.success) {
       box.className = 'ai-test-result ai-test-ok';
-      box.innerHTML = '<i class="ph ph-check-circle"></i> 连接成功，密钥有效，模型可正常调用';
+      box.innerHTML = '<i class="ph ph-check-circle"></i> 模型连接成功';
       return true;
     }
     box.className = 'ai-test-result ai-test-fail';
@@ -308,18 +417,22 @@ async function submitAddModel() {
       enabled: true,
     });
     var box = document.getElementById('amTestResult');
-    if (!saveRes.success) {
+    if (!saveRes || !saveRes.success) {
       box.className = 'ai-test-result ai-test-fail';
-      box.innerHTML = '<i class="ph ph-x-circle"></i> ' + escapeHtml(saveRes.error || '保存失败');
+      box.innerHTML = '<i class="ph ph-x-circle"></i> ' + escapeHtml((saveRes && saveRes.error) || '保存失败');
       return;
     }
     box.className = 'ai-test-result ai-test-ok';
-    box.innerHTML = '<i class="ph ph-check-circle"></i> 连接成功，模型已' + (editId ? '更新' : '添加');
+    box.innerHTML = '<i class="ph ph-check-circle"></i> 模型已' + (editId ? '更新' : '添加');
     // 刷新当前页面：设置页刷新模型列表，AI 导入页刷新选择框等
     if (typeof window.aiModelModalOnSaved === 'function') {
       try { await window.aiModelModalOnSaved(); } catch (e) {}
     }
     setTimeout(function () { closeAddModel(); }, 700);
+  } catch (error) {
+    var result = document.getElementById('amTestResult');
+    result.className = 'ai-test-result ai-test-fail';
+    result.textContent = (error && error.error) || '保存失败，请重试。';
   } finally {
     btn.disabled = false;
     btn.innerHTML = '<i class="ph ph-check"></i> ' + (editId ? '保存模型' : '添加模型');

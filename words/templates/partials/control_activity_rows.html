@@ -1,0 +1,22 @@
+  <ul class="control-list">
+    {% for entry in events %}
+    <li class="control-row">
+      <div class="control-row-body">
+        <div class="control-title-line">
+          {% if is_api %}
+          <strong>{{ entry.get_source_display }}{% if entry.model_label %} · {{ entry.model_label }}{% endif %}</strong>
+          {% else %}
+          <strong>{{ entry.username|default:'未识别账号' }}</strong>
+          {% endif %}
+          <span class="portal-pill {% if entry.result == 'success' %}portal-pill--good{% else %}portal-pill--warn{% endif %}">{{ entry.get_result_display }}</span>
+        </div>
+        {% if is_api %}
+        <p class="portal-muted">{% if entry.http_status %}HTTP {{ entry.http_status }} · {% endif %}{{ entry.duration_ms }} 毫秒</p>
+        {% endif %}
+      </div>
+      <time class="portal-muted control-event-time" datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:'Y-m-d H:i:s' }}</time>
+    </li>
+    {% empty %}
+    <li class="control-empty">暂无符合条件的记录。</li>
+    {% endfor %}
+  </ul>

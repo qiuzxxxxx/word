@@ -19,7 +19,7 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.views.decorators.http import require_http_methods
 
-from .models import Account, EmailCode, MailLimit
+from .models import Account, EmailCode, MailLimit, SiteState
 from .usernames import AccountUsernameField, username_exists
 
 
@@ -127,7 +127,7 @@ def reserve_email_code(email, ip):
     with transaction.atomic():
         MailLimit.objects.filter(until__lte=now).delete()
         EmailCode.objects.filter(expires_at__lt=now - timedelta(days=1)).delete()
-        if Account.objects.filter(email=email).exists():
+        if Account.objects.filter(email=email, deleted_at__isnull=True).exists():
             return None, ''
         previous = EmailCode.objects.filter(email=email).first()
         if previous and previous.sent_at > now - timedelta(seconds=60):
@@ -185,9 +185,21 @@ class RegisterForm(forms.Form):
         return values
 
 
+def _registration_closed(request):
+    return render(request, 'register.html', {'registration_closed': True}, status=403)
+
+
+def _registration_open_for_write():
+    # Recheck inside the transaction so a concurrent administrator change takes effect.
+    site = SiteState.objects.select_for_update().filter(pk=1).first()
+    return site is None or site.registration_open
+
+
 @login_not_required
 @require_http_methods(['GET', 'POST'])
 def register(request):
+    if request.site_state and not request.site_state.registration_open:
+        return _registration_closed(request)
     if not registration_ready():
         return render(request, 'register.html', {'unavailable': True}, status=503)
     if request.user.is_authenticated:
@@ -208,7 +220,10 @@ def register(request):
             form.initial['email'] = email
             # Nginx overwrites X-Forwarded-For from the connection address.
             ip = request.META.get('HTTP_X_FORWARDED_FOR') or request.META.get('REMOTE_ADDR', '')
-            code, notice = reserve_email_code(email, ip)
+            with transaction.atomic():
+                if not _registration_open_for_write():
+                    return _registration_closed(request)
+                code, notice = reserve_email_code(email, ip)
             if code:
                 try:
                     send_verification(email, code)
@@ -222,6 +237,8 @@ def register(request):
             data = form.cleaned_data
             email = data['email']
             with transaction.atomic():
+                if not _registration_open_for_write():
+                    return _registration_closed(request)
                 now = timezone.now()
                 pending = EmailCode.objects.filter(email=email, expires_at__gt=now, attempts__lt=5).first()
                 if not pending or not constant_time_compare(pending.digest, code_digest(email, data['code'])):
@@ -229,7 +246,7 @@ def register(request):
                         pending.attempts += 1
                         pending.save(update_fields=['attempts'])
                     form.add_error('code', '验证码错误、已失效或已达到尝试上限。')
-                elif Account.objects.filter(email=email).exists():
+                elif Account.objects.filter(email=email, deleted_at__isnull=True).exists():
                     form.add_error('email', '该邮箱已注册。')
                 elif username_exists(data['username']):
                     form.add_error('username', '该用户名已被使用，请换一个。')
@@ -252,7 +269,8 @@ def reserve_password_reset_code(email, ip):
     with transaction.atomic():
         MailLimit.objects.filter(until__lte=now).delete()
         EmailCode.objects.filter(expires_at__lt=now - timedelta(days=1)).delete()
-        if not Account.objects.filter(email=email, deleted_at__isnull=True).exists():
+        account = Account.objects.filter(email=email, deleted_at__isnull=True).select_related('user').first()
+        if not account or not account.user.is_active:
             return None, ''
         previous = EmailCode.objects.filter(email=email).first()
         if previous and previous.sent_at > now - timedelta(seconds=60):
@@ -343,12 +361,17 @@ def password_reset(request):
                     account = Account.objects.filter(email=email, deleted_at__isnull=True).select_related('user').first()
                     if not account:
                         form.add_error('email', '该邮箱尚未注册或账号已注销。')
+                    elif not account.user.is_active:
+                        reason = (account.ban_reason or '').strip() or '违反系统使用规范或账号异常'
+                        form.add_error(None, f'该账号已被封禁（封禁原因：{reason}），暂不支持重置密码。')
                     else:
                         user = account.user
                         user.set_password(data['new_password'])
                         user.save(update_fields=['password'])
                         account.login_id = ''
                         account.save(update_fields=['login_id'])
+                        from .auth import revoke_desktop_sessions
+                        revoke_desktop_sessions(account)
                         pending.delete()
                         notify_account_change(account.email, 'password')
                         return redirect(f"{reverse('owner_login')}?reset_success=1")

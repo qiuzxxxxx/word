@@ -9,7 +9,16 @@
   <form class="portal-form" method="post" action="{% url 'owner_login' %}">
     {% csrf_token %}
     <input type="hidden" name="next" value="{{ next }}">
-    {% if form.non_field_errors %}<div class="portal-notice portal-notice--error" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+    {% if form.non_field_errors %}
+      <div class="portal-notice portal-notice--error" role="alert" style="display: flex; gap: 0.6rem; align-items: flex-start;">
+        <i class="ph ph-warning-circle" style="font-size: 1.25rem; flex-shrink: 0; margin-top: 1px;" aria-hidden="true"></i>
+        <div style="flex: 1; line-height: 1.5;">
+          {% for error in form.non_field_errors %}
+            <div>{{ error }}</div>
+          {% endfor %}
+        </div>
+      </div>
+    {% endif %}
     <div class="portal-field{% if form.username.errors %} portal-field--error{% endif %}">
       <label for="{{ form.username.id_for_label }}">用户名或邮箱</label>
       {{ form.username }}

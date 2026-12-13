@@ -16,37 +16,38 @@
     </div>
 
     <div class="form-group">
-      <label class="form-label" for="amModelPreset">模型</label>
-      <select id="amModelPreset" class="form-input" onchange="onAMPresetChange()"></select>
-      <div id="amCustomModelWrap" class="hidden" style="margin-top: 8px;">
-        <input type="text" id="amModelId" class="form-input" placeholder="输入模型 ID，如 gpt-4o">
-      </div>
-    </div>
-
-    <div class="form-group">
-      <label class="form-label">API 格式</label>
-      <div class="form-input" style="background: var(--c-bg); color: var(--c-text-3); cursor: default;">OpenAI Chat Completions 格式（兼容 /v1/chat/completions）</div>
-    </div>
-
-    <div class="form-group">
-      <label class="form-label" for="amApiKey">API 密钥 <span class="text-secondary" style="font-weight: normal;">（本机服务可留空）</span> <a href="https://platform.openai.com/api-keys" target="_blank" class="text-sm" style="color: var(--c-green); margin-left: 6px;">获取 API 密钥 →</a></label>
+      <label class="form-label" for="amApiKey">API 密钥</label>
       <div class="ai-key-wrap">
-        <input type="password" id="amApiKey" class="form-input" placeholder="sk-...（无鉴权服务可不填）" autocomplete="off">
+        <input type="password" id="amApiKey" class="form-input" placeholder="需要鉴权时填写" autocomplete="off" oninput="resetAMModelList()">
         <button type="button" class="ai-key-toggle" id="amKeyToggle" onclick="toggleAMKeyVisible()" title="显示/隐藏密钥"><i class="ph ph-eye"></i></button>
       </div>
-      <div class="text-sm text-secondary" style="margin-top: 4px;"><i class="ph ph-shield-check"></i> 请妥善保存密钥；密钥仅保存在本机数据库，不会上传服务器。</div>
+    </div>
+
+    <div class="form-group hidden" id="amUrlGroup">
+      <div class="flex justify-between items-center">
+        <label class="form-label" style="margin: 0;" for="amBaseUrl">服务地址</label>
+        <div class="flex items-center gap-2">
+          <span class="text-sm text-secondary" id="amFullUrlLabel">完整接口地址</span>
+          <label class="switch"><input type="checkbox" id="amFullUrl" aria-labelledby="amFullUrlLabel" onchange="onAMFullUrlChange()"><span class="slider"></span></label>
+        </div>
+      </div>
+      <input type="url" id="amBaseUrl" class="form-input" aria-describedby="amUrlHint" oninput="resetAMModelList()">
+      <div id="amUrlHint" class="text-sm text-secondary" style="margin-top: 4px;"></div>
+      <div id="amModelDiscovery" class="hidden" style="margin-top: 8px;">
+        <button type="button" class="btn btn-secondary btn-sm" id="amDiscoverBtn" onclick="discoverAMModels()">获取模型列表</button>
+        <p id="amDiscoveryStatus" class="text-sm text-secondary" role="status" style="margin: 4px 0;"></p>
+      </div>
     </div>
 
     <div class="form-group">
-      <div class="flex justify-between items-center">
-        <label class="form-label" style="margin: 0;" for="amBaseUrl">自定义请求地址 <span class="text-secondary" style="font-weight: normal;">（可选）</span></label>
-        <div class="flex items-center gap-2">
-          <span class="text-sm text-secondary">完整 URL</span>
-          <label class="switch"><input type="checkbox" id="amFullUrl" onchange="onAMFullUrlChange()"><span class="slider"></span></label>
-        </div>
+      <label id="amModelPresetLabel" class="form-label" for="amModelPreset">模型</label>
+      <select id="amModelPreset" class="form-input" onchange="onAMPresetChange()"></select>
+      <label id="amDiscoveredModelsLabel" class="hidden form-label" for="amDiscoveredModels">可用模型</label>
+      <select id="amDiscoveredModels" class="hidden form-input" onchange="pickAMDiscoveredModel(this.value)"></select>
+      <div id="amCustomModelWrap" class="hidden" style="margin-top: 8px;">
+        <label class="form-label" for="amModelId">模型 ID</label>
+        <input type="text" id="amModelId" class="form-input" oninput="syncAMDiscoveredModel(this.value)">
       </div>
-      <input type="text" id="amBaseUrl" class="form-input" placeholder="https://api.openai.com/v1">
-      <div id="amUrlHint" class="text-sm text-secondary" style="margin-top: 4px;">关闭：填基础地址，自动拼接 /chat/completions；打开：直接填完整请求地址，如 http://localhost:4096/v1/chat/completions</div>
     </div>
 
     <div class="form-group">
@@ -70,7 +71,7 @@
       </div>
     </div>
 
-    <div id="amTestResult" class="ai-test-result" style="margin: 8px 0;"></div>
+    <div id="amTestResult" class="ai-test-result" role="status" style="margin: 8px 0;"></div>
 
     <div class="flex gap-2 justify-end">
       <button class="btn btn-secondary" onclick="closeAddModel()">取消</button>

@@ -33,12 +33,12 @@ def template_path():
 
 
 @contextmanager
-def learning_file(path):
-    connection = connections[LEARNING]
+def learning_file(path, alias=LEARNING):
+    connection = connections[alias]
     previous = connection.settings_dict
     connection.close()
     connection.settings_dict = {**previous, 'NAME': str(path)}
-    token = _database.set(LEARNING)
+    token = _database.set(alias)
     try:
         yield
     finally:

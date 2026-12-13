@@ -5,7 +5,7 @@
 2. 所有输出同时写入 data/launch.log（无控制台，排障用）
 3. 弹出「正在初始化」加载窗口（Edge WebView2）
 4. 首次启动：自动 migrate + 导入真题与词库；非首次仅补 migrate
-5. 后台线程启动 Django runserver（固定端口 18765，被占则顺延）
+5. 后台线程启动仅监听本机的 Waitress WSGI 服务（首选端口 18765）
 6. 服务就绪后窗口加载主页面；关闭窗口即退出程序
 
 开发模式（未打包）保持原行为：启动 runserver 并打开默认浏览器。
@@ -14,6 +14,7 @@
 import os
 import sys
 import json
+import http.client
 import time
 import shutil
 import socket
@@ -39,7 +40,10 @@ else:
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'vocab_project.settings')
+if FROZEN:
+    os.environ['DJANGO_SETTINGS_MODULE'] = 'vocab_project.settings'
+else:
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'vocab_project.settings')
 
 # ===== 隐藏模式：作为独立更新器运行 =====
 # 必须在 django.setup() 和 webview 初始化之前拦截：更新器只做文件操作，
@@ -83,37 +87,28 @@ APP_TITLE = '驻留集'
 PREFERRED_PORT = 18765  # 固定端口：保证 localStorage / IndexedDB（壁纸等）跨启动保留
 
 
-def find_port(preferred=PREFERRED_PORT, tries=20):
-    """从首选端口开始找空闲端口（首选固定，尽量不变以保住浏览器端存储）"""
-    for i in range(tries):
-        port = preferred + i
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind(('127.0.0.1', port))
-                return port
-            except OSError:
-                continue
-    raise RuntimeError('找不到可用端口')
-
-
-def wait_server_ready(port, timeout=60):
-    """轮询直到 Django 能响应"""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def wait_server_ready(port, access, timeout=20):
+    """以 Django 页面响应确认服务可用。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
         try:
-            with socket.create_connection(('127.0.0.1', port), timeout=1):
+            connection.request('GET', '/', headers=access.probe_headers())
+            response = connection.getresponse()
+            if response.status == 200 and response.getheader(access.probe_ready_header) == '1':
                 return True
-        except OSError:
-            time.sleep(0.3)
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            connection.close()
+        time.sleep(0.3)
     return False
 
 
 def backup_before_migrate():
     """存在未应用迁移时，先用 SQLite 在线备份 API 备份数据库。
 
-    返回备份路径；无需迁移或备份失败返回 None（备份失败时不阻断启动，
-    但会写日志，迁移本身仍受 safe_migrate 保护）。
+    返回备份路径；无需迁移时返回 None。已有数据库的备份失败时中止迁移。
     """
     if not DB_PATH.exists():
         return None
@@ -128,7 +123,7 @@ def backup_before_migrate():
 
         backup_dir = DATA_DIR / 'backups'
         backup_dir.mkdir(parents=True, exist_ok=True)
-        dest = backup_dir / ('db_before_migrate_%s.sqlite3' % time.strftime('%Y%m%d_%H%M%S'))
+        dest = backup_dir / ('db_before_migrate_%s_%d.sqlite3' % (time.strftime('%Y%m%d_%H%M%S'), os.getpid()))
         src = sqlite3.connect(str(DB_PATH))
         try:
             dst = sqlite3.connect(str(dest))
@@ -144,8 +139,7 @@ def backup_before_migrate():
         print(f'迁移前备份完成：{dest}')
         return dest
     except Exception as e:
-        print(f'迁移前备份失败（继续尝试迁移）：{e}')
-        return None
+        raise RuntimeError('无法创建迁移前备份，数据库升级已停止') from e
 
 
 def safe_migrate():
@@ -215,6 +209,16 @@ def cleanup_update_dir():
             pass
 
 
+def prepare_database(progress=None):
+    marker = DATA_DIR / '.initializing'
+    if DB_PATH.exists() and not marker.exists():
+        safe_migrate()
+        return
+    marker.touch(exist_ok=True)
+    first_run_init(progress)
+    marker.unlink()
+
+
 def first_run_init(progress=None):
     """首次启动自动初始化数据（不含 API key，用户自行配置）
 
@@ -232,38 +236,73 @@ def first_run_init(progress=None):
 
     safe_migrate()
     say('数据库结构已就绪，正在导入考研真题…')
-    try:
-        call_command('import_exam_questions', verbosity=0)
-        say('考研真题导入完成，正在导入六级翻译…')
-    except Exception as e:
-        say(f'考研真题导入失败：{e}')
+    from words.models import Word
 
-    try:
-        call_command('import_cet6_translations', verbosity=0)
-        say('六级翻译导入完成，正在导入词汇本词库…')
-    except Exception as e:
-        say(f'六级翻译导入失败：{e}')
-
-    # 词汇本词库（若打包时带入了 data/hongbaoshu.json）
     hongbao = BASE_DIR / 'data' / 'hongbaoshu.json'
-    if hongbao.exists():
-        try:
-            call_command('import_words', str(hongbao), verbosity=0)
-            say('词汇本词库导入完成，正在进入主程序…')
-        except Exception as e:
-            say(f'词库导入失败：{e}')
+    # 首次导入的词库规模较大。每条数据独立提交，避免一个长事务让
+    # Windows 上的 SQLite 回滚日志持续膨胀；.initializing 标记支持失败后续导。
+    call_command('import_exam_questions', verbosity=0)
+    say('正在导入六级翻译…')
+    call_command('import_cet6_translations', verbosity=0)
+    say('正在导入内置词库…')
+    call_command('import_words', str(hongbao), skip_ai=True, verbosity=0)
+    if not Word.objects.exists():
+        raise RuntimeError('内置词库未成功初始化')
 
     say('初始化完成！')
 
 
-def run_django(port):
-    """后台线程跑 Django；use_reloader=False 避免 PyInstaller 下双进程。
+def start_desktop_server(access):
+    """绑定成功后再启动线程，避免检查端口与绑定之间的竞态。"""
+    from django.contrib.staticfiles.handlers import StaticFilesHandler
+    from django.core.wsgi import get_wsgi_application
+    from waitress import create_server
 
-    insecure=True：冻结版 DEBUG=False（安全修复）后 runserver 默认不再提供
-    /static/，需显式开启；仅绑定 127.0.0.1 回环地址且本机单用户使用，
-    静态目录只读，与开发模式由 staticfiles 提供静态资源的行为一致。
-    """
-    call_command('runserver', f'127.0.0.1:{port}', use_reloader=False, insecure=True)
+    application = access.protect(StaticFilesHandler(get_wsgi_application()))
+    for port in range(PREFERRED_PORT, PREFERRED_PORT + 20):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if sys.platform == 'win32':
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            listener.bind(('127.0.0.1', port))
+        except OSError:
+            listener.close()
+            continue
+        try:
+            server = create_server(application, sockets=[listener], threads=8)
+        except Exception:
+            listener.close()
+            raise
+        threading.Thread(target=server.run, daemon=True).start()
+        return port
+    raise RuntimeError('找不到可用的本机端口')
+
+
+def check_desktop_database():
+    """走真实桌面启动链路，供打包后在隔离目录验收。"""
+    try:
+        from window_access import WindowAccess
+
+        access = WindowAccess()
+        prepare_database()
+        port = start_desktop_server(access)
+        if not wait_server_ready(port, access):
+            raise RuntimeError('无法加载应用首页')
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        try:
+            connection.request('GET', '/static/js/ai_model_modal.js', headers=access.probe_headers())
+            if connection.getresponse().status != 200:
+                raise RuntimeError('无法加载内置静态资源')
+        finally:
+            connection.close()
+        from words.models import Word
+        print(f'DESKTOP_SELF_CHECK_OK version={settings.APP_VERSION} words={Word.objects.count()}')
+        return 0
+    except Exception as error:
+        import traceback
+        traceback.print_exc()
+        print(f'DESKTOP_SELF_CHECK_FAILED {error}')
+        return 1
 
 
 # ===== 初始化加载页（内置 HTML，无需网络）=====
@@ -290,15 +329,26 @@ LOADING_HTML = """<!DOCTYPE html>
 </body></html>"""
 
 
-def main_gui():
+def main_gui(check_window=False):
     """打包模式：原生窗口 + 无控制台"""
     import webview
 
-    port = find_port()
-    first_run = not DB_PATH.exists()
+    native_speech = None
+    if sys.platform == 'win32':
+        from windows_runtime import load_window_components
+        from windows_speech import WindowsSpeech
+        load_window_components(BASE_DIR)
+        native_speech = WindowsSpeech()
 
     class AppApi:
         """暴露给前端 JS 的原生能力（window.pywebview.api）"""
+
+        def desktop_pronunciation(self, text, accent, rate, command):
+            if native_speech is None:
+                return False
+            if text and (not home_url or not (window.get_current_url() or '').startswith(home_url)):
+                return False
+            return native_speech.update(text, accent, rate, command)
 
         def open_external(self, url):
             """外链直接用电脑系统默认浏览器打开，不再用打包窗口内新开窗。"""
@@ -469,36 +519,53 @@ def main_gui():
     window = webview.create_window(
         APP_TITLE, html=LOADING_HTML,
         width=1280, height=860, min_size=(960, 640),
-        js_api=api,
+        js_api=api, hidden=check_window,
     )
 
+    home_url = None
+
+    def report_home_loaded():
+        if not home_url or window.get_current_url() != home_url:
+            return
+        if window.evaluate_js('document.title.includes("驻留集")'):
+            print('DESKTOP_WINDOW_READY')
+            if check_window:
+                window.destroy()
+
+    if check_window:
+        window.events.loaded += report_home_loaded
+
     def boot():
+        nonlocal home_url
         try:
             cleanup_update_dir()
             update_result = _read_update_result()
             if update_result:
                 window.evaluate_js('setMsg(%s)' % json.dumps(
                     update_result, ensure_ascii=False))
-            if first_run:
-                first_run_init(progress=lambda m: window.evaluate_js('setMsg(%s)' % json.dumps(m, ensure_ascii=False)))
-            else:
-                # 即便 db 已存在，也确保 migrations 已应用（防止跨版本升级）
-                safe_migrate()
+            prepare_database(progress=lambda m: window.evaluate_js('setMsg(%s)' % json.dumps(m, ensure_ascii=False)))
+            from window_access import WindowAccess
+            access = WindowAccess()
+            port = start_desktop_server(access)
+            from words.desktop_cloud import start_cloud_sync
+            start_cloud_sync()
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             print(f'启动前数据库准备失败：{e}')
             window.evaluate_js('setMsg(%s)' % json.dumps(
                 f'数据库准备失败：{e}。原数据库与备份已保留在 data 目录，请查看 data/launch.log',
                 ensure_ascii=False))
             return
-        threading.Thread(target=run_django, args=(port,), daemon=True).start()
-        if wait_server_ready(port):
+        if wait_server_ready(port, access):
             # 服务已就绪说明新版本确实启动起来了；回写启动确认，更新器/界面据此显示"更新成功"
             try:
                 from updater import confirm_boot
                 confirm_boot(DATA_DIR / 'update', settings.APP_VERSION)
             except Exception as e:
                 print(f'写入更新启动确认失败：{e}')
-            window.load_url(f'http://127.0.0.1:{port}/')
+            home_url = f'http://127.0.0.1:{port}/'
+            window.load_url(home_url.rstrip('/') + access.start_path)
         else:
             window.evaluate_js("setMsg('服务启动超时，请查看 data/launch.log')")
 
@@ -514,10 +581,7 @@ def main_gui():
 
 def main_console():
     """开发模式：保持原行为（runserver + 默认浏览器）"""
-    if not DB_PATH.exists():
-        first_run_init()
-    else:
-        safe_migrate()
+    prepare_database()
 
     def open_browser():
         time.sleep(2)
@@ -538,7 +602,9 @@ def main_console():
 
 
 if __name__ == '__main__':
-    if FROZEN:
-        main_gui()
+    if FROZEN and '--check-database' in sys.argv:
+        sys.exit(check_desktop_database())
+    elif FROZEN:
+        main_gui(check_window='--check-window' in sys.argv)
     else:
         main_console()

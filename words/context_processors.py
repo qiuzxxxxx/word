@@ -11,6 +11,7 @@ def privacy(request):
     agreed_hash = ''
     server_mode = getattr(settings, 'SERVER_MODE', False)
     account = getattr(request, 'login_account', None) if server_mode else None
+    cloud_account = getattr(request, 'cloud_account', None) if not server_mode else None
     if account and account.privacy_agreed_version:
         agreed_version = account.privacy_agreed_version
         agreed_hash = account.privacy_agreed_hash
@@ -38,9 +39,11 @@ def privacy(request):
                   'has_login_popups': bool(account.welcome_step or account.announcement_pending)}
     return {
         'server_mode': server_mode,
+        'native_window': not server_mode and getattr(settings, 'FROZEN', False),
         'privacy_version': current,
         'privacy_agreed_version': agreed_version,
         'privacy_agreed_hash': agreed_hash,
         'privacy_agreed': bool(agreed_version) and agreed_version == current,
+        'cloud_account': cloud_account,
         **portal,
     }

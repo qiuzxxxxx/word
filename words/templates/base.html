@@ -9,7 +9,8 @@
   <link rel="icon" type="image/png" sizes="32x32" href="{% static 'img/favicon-32x32.png' %}">
   <link rel="icon" type="image/png" sizes="16x16" href="{% static 'img/favicon-16x16.png' %}">
   <link rel="apple-touch-icon" sizes="180x180" href="{% static 'img/apple-touch-icon.png' %}">
-  <link rel="stylesheet" href="{% static 'css/style.css' %}?v=367">
+  <link rel="stylesheet" href="{% static 'css/style.css' %}?v=372">
+  <link rel="stylesheet" href="{% static 'css/achievements.css' %}?v=3">
   <!-- Phosphor 图标字体（随程序打包的本地静态资源，离线可用，不发起任何外网请求） -->
   <link rel="stylesheet" href="{% static 'vendor/phosphor/regular/style.css' %}?v=211">
   <link rel="stylesheet" href="{% static 'vendor/phosphor/fill/style.css' %}?v=211">
@@ -77,8 +78,15 @@
           <i class="ph ph-chart-bar"></i> <span>总调度</span>
         </a>
         {% if server_mode %}
-        <a href="{% url 'account_profile' %}" data-nav="account"{% if request.resolver_match.url_name == 'account_profile' %} aria-current="page"{% elif request.resolver_match.url_name == 'account_email' or request.resolver_match.url_name == 'account_password' or request.resolver_match.url_name == 'account_feedback' %} aria-current="location"{% endif %}>
+        {% if request.site_state.leaderboard_enabled %}
+        <a href="{% url 'leaderboard' %}" data-nav="leaderboard"><i class="ph ph-trophy" aria-hidden="true"></i> <span>排行榜</span></a>
+        {% endif %}
+        <a href="{% url 'account_profile' %}" data-nav="account"{% if request.resolver_match.url_name == 'account_profile' %} aria-current="page"{% elif request.resolver_match.url_name == 'account_email' or request.resolver_match.url_name == 'account_password' or request.resolver_match.url_name == 'account_feedback' or request.resolver_match.url_name == 'account_avatar' %} aria-current="location"{% endif %}>
           <i class="ph ph-user-circle" aria-hidden="true"></i> <span>我的</span>
+        </a>
+        {% else %}
+        <a href="{% url 'words:desktop_cloud_account' %}" data-nav="cloud-account"{% if request.resolver_match.url_name == 'desktop_cloud_account' %} aria-current="page"{% endif %}>
+          <i class="ph ph-user-circle" aria-hidden="true"></i> <span>我的账号</span>
         </a>
         {% endif %}
 
@@ -145,6 +153,7 @@
 
     <!-- Main Content -->
     <main class="main-content{% if server_mode %} main-content--web{% endif %}">
+      <form style="display:none;" id="globalCsrfForm">{% csrf_token %}</form>
       <div class="top-bar">
         <div class="top-bar-title">{% block page_title %}驻留集{% endblock %}</div>
         <div class="top-bar-actions">
@@ -156,7 +165,7 @@
           <button id="themeToggle" class="btn btn-secondary btn-sm" onclick="toggleTheme()" title="切换主题">
             <i id="themeIcon" class="ph ph-moon"></i>
           </button>
-          {% if server_mode and site_announcements %}
+          {% if site_announcements %}
           {% if request.path == '/' or request.resolver_match.url_name == 'dashboard' %}
           <button id="topAnnouncementBtn" class="btn btn-secondary btn-sm top-announcement-btn" onclick="openAnnouncementModal()" title="查看公告与历史记录">
             <i class="ph ph-megaphone" style="color: var(--c-red-deep);"></i>
@@ -165,9 +174,18 @@
           </button>
           {% endif %}
           {% endif %}
+          {% if server_mode and request.user.is_authenticated %}
+          <button id="topMessageBtn" class="btn btn-secondary btn-sm top-message-btn" onclick="openMessageCenterModal()" title="消息中心与留言板">
+            <i class="ph ph-chat-circle-dots" style="color: var(--c-primary);"></i>
+            <span>消息</span>
+            <span id="messageDot" class="message-unread-dot hidden" aria-label="有新回复或通知"></span>
+          </button>
+          {% endif %}
           {% if server_mode %}
           {% if can_manage_site %}<a class="btn btn-secondary btn-sm" href="{% url 'site_control' %}">管理端</a>{% endif %}
           <a class="btn btn-secondary btn-sm top-bar-account" href="{% url 'account_profile' %}"{% if request.resolver_match.url_name == 'account_profile' %} aria-current="page"{% endif %}><i class="ph ph-user-circle" aria-hidden="true"></i> 我的</a>
+          {% elif cloud_account %}
+          <a class="btn btn-secondary btn-sm top-bar-account" href="{% url 'words:desktop_cloud_account' %}" title="我的账号"><i class="ph ph-user-circle" aria-hidden="true"></i> {{ cloud_account.nickname|default:cloud_account.username }}</a>
           {% endif %}
         </div>
       </div>
@@ -183,6 +201,9 @@
 
   {% include 'partials/privacy_modal.html' %}
   {% include 'partials/web_login_popups.html' %}
+  {% if server_mode and request.user.is_authenticated %}
+  {% include 'partials/message_center_modal.html' %}
+  {% endif %}
 
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
@@ -207,6 +228,9 @@
       <a href="{% url 'words:weak_words' %}" data-mnav="weak"><i class="ph ph-warning-circle"></i><span>薄弱词</span></a>
       <a href="{% url 'words:word_cloud' %}" data-mnav="word-cloud"><i class="ph ph-cloud"></i><span>我的词云</span></a>
       <a href="{% url 'words:favorites_list' %}" data-mnav="favorites"><i class="ph ph-star"></i><span>收藏词汇</span></a>
+      {% if server_mode and request.site_state.leaderboard_enabled %}
+      <a href="{% url 'leaderboard' %}" data-mnav="leaderboard"><i class="ph ph-trophy" aria-hidden="true"></i><span>排行榜</span></a>
+      {% endif %}
       <a href="{% url 'words:study_plan' %}" data-mnav="plan"><i class="ph ph-calendar-blank"></i><span>计划</span></a>
       <a href="{% url 'words:exam' %}" data-mnav="exam"><i class="ph ph-note-pencil"></i><span>模拟考试</span></a>
       <a href="{% url 'words:exam_workshop' %}" data-mnav="workshop"><i class="ph ph-pen-nib"></i><span>写作工坊</span></a>
@@ -215,10 +239,16 @@
     </div>
   </div>
 
-  <script src="{% static 'js/tts.js' %}?v=2"></script>
-  <script src="{% static 'js/app.js' %}?v=337"></script>
+  {% pronunciation_preferences as pronunciation_settings %}
+  {{ pronunciation_settings|json_script:'vocab-pronunciation-preferences' }}
+  <span id="vocab-runtime" data-desktop="{% if server_mode %}0{% else %}1{% endif %}" data-native-window="{% if native_window %}1{% else %}0{% endif %}" hidden></span>
+  <script src="{% static 'js/tts.js' %}?v=4"></script>
+  <script src="{% static 'js/app.js' %}?v=341"></script>
+  {% include 'partials/web_presence.html' %}
+  {% include 'partials/achievement_celebration.html' %}
+  <script src="{% static 'js/achievements.js' %}?v=2"></script>
   <script src="{% static 'js/exam_shared.js' %}?v=347"></script>
-  <script src="{% static 'js/ai_model_modal.js' %}?v=333"></script>
+  <script src="{% static 'js/ai_model_modal.js' %}?v=337"></script>
   {% block extra_scripts %}{% endblock %}
 
   {% if not server_mode %}
@@ -559,7 +589,12 @@
     var next = THEMES[(idx + 1) % THEMES.length];
     html.setAttribute('data-theme', next);
     try { window.vocabLocalStorage.setItem('vocab-theme', next); } catch (e) {}
-    document.getElementById('themeIcon').className = 'ph ' + THEME_ICONS[next];
+    var iconEl = document.getElementById('themeIcon');
+    if (iconEl) {
+      iconEl.className = 'ph ' + THEME_ICONS[next];
+      void iconEl.offsetWidth;
+      iconEl.classList.add('theme-icon-pop');
+    }
     applyThemeWallpaper();
     window.dispatchEvent(new CustomEvent('vocab-theme-change', { detail: { theme: next } }));
   }
